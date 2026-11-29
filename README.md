@@ -2,7 +2,7 @@
   <img src="web/icon.svg" width="72" height="72" alt="">
 </p>
 
-<h1 align="center">xrninsta</h1>
+<h1 align="center">xrnins</h1>
 
 The song-of-the-day list, kept by a Telegram bot. Send it a song (title, artist, genre, one per
 line) and it becomes the next day's; it warns about a song that's already there, keeps an OnHold
@@ -15,7 +15,7 @@ Both bots used to be Google Apps Scripts: the song bot bound to a Google Sheet, 
 reading a Google Drive folder. Those scripts are kept in [apps-script/](apps-script/) as the record
 of what the bots did. This is the same pair, word for word in Vietnamese, with the songs in an
 SQLite file and the covers in a folder on the home server, and nothing at Google. It is one Python
-file, [server/xrninsta.py](server/xrninsta.py) (standard library plus `bcrypt`), and a page in
+file, [server/xrnins.py](server/xrnins.py) (standard library plus `bcrypt`), and a page in
 [web/](web/) with no build step.
 
 ![The Dashboard: each artist's songs under their name, in their genre's colour, with the Summary, Artist and Genre counts beside them](docs/screenshots/dashboard.png)
@@ -54,7 +54,7 @@ the script's were.
 
 <img src="docs/screenshots/bot-songs.png" width="440" alt="A transcript of the song bot: /add with a new song and its reply with an Undo button; a song already in the list and the bot's warning with Add anyway and Cancel; /search paper with two results; /stats with its menu, then the Genre Leaderboard it turns into; /hold and its reply">
 
-*The song bot's real replies: `server/xrninsta.py`, unchanged, run on the laptop against a
+*The song bot's real replies: `server/xrnins.py`, unchanged, run on the laptop against a
 stand-in for Telegram's Bot API, and sent made-up messages. Shown as a plain transcript, not as
 Telegram draws it.*
 
@@ -106,15 +106,15 @@ follows the device's light or dark setting.
 Dashboard's artists, the Note column folds under the title, and the rows to add to open from a
 button.*
 
-It's at `/xrninsta` on the home server's public address, for the server's owner only, signed in
-with the sync password.
+It's at `/xrnins` on the home server's public address, for the server's owner only, signed in
+with the sync password. `/xrninsta`, its old name, leads to the same page until it is taken off.
 
 ## The daily cover
 
 The Daily Story Bot is a second Telegram bot with its own token, and stays a separate bot. It used
 to be its own Apps Script ([apps-script/coverbot.gs](apps-script/coverbot.gs)) reading a Google
-Drive folder of covers. Each cover is `Day_<n>.png`, Day 263 being 18 Oct 2026. xrninsta runs that
-bot too, and keeps the covers on the server, in `~/xrninsta/data/covers`. It doesn't make covers;
+Drive folder of covers. Each cover is `Day_<n>.png`, Day 263 being 18 Oct 2026. xrnins runs that
+bot too, and keeps the covers on the server, in `~/xrnins/data/covers`. It doesn't make covers;
 they're made elsewhere and copied up.
 
 - At **2am Sydney time**, daylight saving or not, it sends that day's cover to its chat with the
@@ -159,12 +159,13 @@ made-up cover.*
 - Everything under `/api` needs the owner: the first user in the users file shared with the sync
   services (`~/.config/xrn-sync/users`), by Basic auth or by the shared sign-in cookie with an
   `X-Xrn-Client` header. The page signs in once and keeps the cookie for 30 days.
-- Signing out ends that cookie on every server that takes it (xrnhub, xrnloops-sync and
+- Signing out ends that cookie on every server that takes it (xrnhub, xrnloop-sync and
   xrnrule-sync too), through `signed-out.json` beside the users file.
 - A device can sign in with a device token of its own instead (`Authorization: Bearer
   xrndev_…`): one login per device, for the services it uses, kept as a SHA-256 in
   `device-tokens.json` beside the users file and revoked on its own. Only the owner's let in, and
-  none can be traded for the cookie. A wrong one counts as a wrong password.
+  none can be traded for the cookie. A wrong one counts as a wrong password. One made for the
+  service `xrnins` signs in, and so does one made for `xrninsta`, its name until 30 Nov 2026.
 - Ten wrong passwords from one address within 15 minutes lock that address out (429) for the rest
   of the window, and a right one clears only its own name's mistakes.
 - Writes from another site's page are refused. Bodies over 64 KB, text past the field limits
@@ -186,16 +187,17 @@ The API, for completeness (all JSON):
 
 ## On the server
 
-It runs on the home server as the runit service `xrninsta`, on port 5239, published at
-`/xrninsta` through Tailscale Funnel. Version 1.0.0: `VERSION` in `server/xrninsta.py`, which
-`xrninsta.py --version` prints and every answer's `Server` header carries. Its files:
+It runs on the home server as the runit service `xrnins`, on port 5239, published at
+`/xrnins` through Tailscale Funnel. Version 1.0.0: `VERSION` in `server/xrnins.py`, which
+`xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
+until 30 November 2026 (Funnel keeps `/xrninsta` beside `/xrnins` for now). Its files:
 
-- `~/xrninsta/xrninsta.py` and `~/xrninsta/web/`: what `deploy.sh` copies up.
-- `~/xrninsta/data/xrninsta.sqlite`: the songs, the holds, and each bot's place and state.
-- `~/xrninsta/data/covers/`: the covers.
-- `~/.config/xrninsta/bot.json`: the bots' tokens and chats, readable only by the owner:
+- `~/xrnins/xrnins.py` and `~/xrnins/web/`: what `deploy.sh` copies up.
+- `~/xrnins/data/xrnins.sqlite`: the songs, the holds, and each bot's place and state.
+- `~/xrnins/data/covers/`: the covers.
+- `~/.config/xrnins/bot.json`: the bots' tokens and chats, readable only by the owner:
   `{"token": ..., "chat": ..., "covers": {"token": ..., "chat": ...}}`. Never in this repo.
-- The log: `$PREFIX/var/log/sv/xrninsta/current`. A bot says each change of state once:
+- The log: `$PREFIX/var/log/sv/xrnins/current`. A bot says each change of state once:
   `bot: ok`, `covers bot: ok`, `covers: ok`, or `webhook` (Telegram still sends to the Apps
   Script), `twice` (another copy is polling with the same token), `nochat`, `badchat` (the chat
   in bot.json isn't a chat id, the number Telegram gives a chat, so it answers no one; said as soon
@@ -205,26 +207,55 @@ It runs on the home server as the runit service `xrninsta`, on port 5239, publis
   said, so a wrong chat id in bot.json shows the right one in the log.
 
 `server/deploy.sh [--force] [ssh-host]` (default `homeserver`) installs or updates it. It runs the
-tests first, refuses uncommitted changes to `server/xrninsta.py` or `web/` (`--force` sends them
+tests first, refuses uncommitted changes to `server/xrnins.py` or `web/` (`--force` sends them
 anyway), says which branch and commit it sends, copies the program and its page together, installs
-`tzdata`, makes the service the first time and restarts it after, waits for `/health`, publishes
-`/xrninsta`, and ends with `check` for each bot. It leaves the songs, the covers and `bot.json`
-alone. The service's run script calls `~/.local/bin/sv-guard 5239 ~/xrninsta/xrninsta.py` just
-before it starts the program, as every other service's does, so a copy left running by a dead
-supervisor is stopped instead of holding the port. The guard comes from the home-server repo
-(`phone/install-sv-guard`); without it on the phone, `deploy.sh` makes no service and says so.
+`tzdata`, makes the service the first time and restarts it after, waits for `/health`, checks
+`/xrnins/health` and `/xrninsta/health` too (a copy of the old program on the port wouldn't answer
+the first), publishes `/xrnins`, and ends with `check` for each bot. It leaves the songs, the
+covers and `bot.json` alone. The service's run script calls `~/.local/bin/sv-guard 5239
+~/xrnins/xrnins.py` just before it starts the program, as every other service's does, so a copy
+left running by a dead supervisor is stopped instead of holding the port. The guard comes from the
+home-server repo (`phone/install-sv-guard`); without it on the phone, `deploy.sh` changes nothing
+and says so. At the end it lists what it did.
 
 The commands, all on the server:
 
 ```sh
-python ~/xrninsta/xrninsta.py song-bot --config ~/.config/xrninsta/bot.json        # asks for the song bot's token and chat
-python ~/xrninsta/xrninsta.py check --config ~/.config/xrninsta/bot.json          # which bot, which chat, where its messages go
-python ~/xrninsta/xrninsta.py check --covers --config ~/.config/xrninsta/bot.json --data ~/xrninsta/data   # and how far the covers go
-python ~/xrninsta/xrninsta.py webhook-off [--covers] --config ~/.config/xrninsta/bot.json   # take a bot's messages from the Apps Script
-python ~/xrninsta/xrninsta.py import <export.xlsx> --data ~/xrninsta/data [--replace]
-python ~/xrninsta/xrninsta.py covers <zip or folder> --data ~/xrninsta/data
-python ~/xrninsta/xrninsta.py covers-bot --config ~/.config/xrninsta/bot.json      # asks for the cover bot's token and chat
+python ~/xrnins/xrnins.py song-bot --config ~/.config/xrnins/bot.json        # asks for the song bot's token and chat
+python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json          # which bot, which chat, where its messages go
+python ~/xrnins/xrnins.py check --covers --config ~/.config/xrnins/bot.json --data ~/xrnins/data   # and how far the covers go
+python ~/xrnins/xrnins.py webhook-off [--covers] --config ~/.config/xrnins/bot.json   # take a bot's messages from the Apps Script
+python ~/xrnins/xrnins.py import <export.xlsx> --data ~/xrnins/data [--replace]
+python ~/xrnins/xrnins.py covers <zip or folder> --data ~/xrnins/data
+python ~/xrnins/xrnins.py covers-bot --config ~/.config/xrnins/bot.json      # asks for the cover bot's token and chat
 ```
+
+### Moving over from xrninsta
+
+On a server still running the app under its old name, the first `deploy.sh` moves it, once:
+
+1. It stops the runit service `xrninsta` and removes it, and has sv-guard stop any copy of the old
+   program still holding port 5239.
+2. It renames `~/xrninsta` to `~/xrnins` in one move, songs and covers and all, then the songs file
+   in it, `data/xrninsta.sqlite`, to `data/xrnins.sqlite` (its `-wal` and `-shm` files first: the
+   latest songs sit in `-wal`).
+3. It moves `~/.config/xrninsta` to `~/.config/xrnins`, `bot.json` and all, without reading it, and
+   the log to `$PREFIX/var/log/sv/xrnins`.
+4. It installs the service `xrnins` on the same port, waits for it to answer, publishes `/xrnins`,
+   and publishes `/xrninsta` again to the same port, while it is there.
+
+It changes nothing if both names are there (two folders, two config folders or two songs files),
+and says which to keep. A port still taken leaves the songs where they were; the same command
+carries on from there. Later runs find nothing to move, and once `/xrninsta` is taken off they
+don't put it back. To take it off, once nothing uses it, on the server:
+
+```sh
+tailscale funnel --set-path /xrninsta off
+```
+
+`funnel`, never `serve`, which would take the calendar off the public address. The Telegram bots
+keep their names and usernames: those are Telegram's, set through BotFather, and the tokens in
+`bot.json` don't change.
 
 ## Moving over from the scripts
 
@@ -239,9 +270,9 @@ Both bots have moved (November 2026). The steps are kept here for setting it up 
    bot.json:
 
    ```sh
-   ssh -t homeserver 'python ~/xrninsta/xrninsta.py song-bot --config ~/.config/xrninsta/bot.json'
-   ssh homeserver 'SVDIR=$PREFIX/var/service sv restart xrninsta'
-   ssh homeserver 'python ~/xrninsta/xrninsta.py check --config ~/.config/xrninsta/bot.json'
+   ssh -t homeserver 'python ~/xrnins/xrnins.py song-bot --config ~/.config/xrnins/bot.json'
+   ssh homeserver 'SVDIR=$PREFIX/var/service sv restart xrnins'
+   ssh homeserver 'python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json'
    ```
 
    The bot answers only that chat. `check` names the bot and its chat, and says Telegram still
@@ -249,13 +280,13 @@ Both bots have moved (November 2026). The steps are kept here for setting it up 
 3. Download the sheet as .xlsx (File, Download, Microsoft Excel) and import it:
 
    ```sh
-   scp ~/Downloads/<the export>.xlsx homeserver:~/xrninsta/import.xlsx
-   ssh homeserver 'python ~/xrninsta/xrninsta.py import ~/xrninsta/import.xlsx --data ~/xrninsta/data && rm ~/xrninsta/import.xlsx'
+   scp ~/Downloads/<the export>.xlsx homeserver:~/xrnins/import.xlsx
+   ssh homeserver 'python ~/xrnins/xrnins.py import ~/xrnins/import.xlsx --data ~/xrnins/data && rm ~/xrnins/import.xlsx'
    ```
 
    It says how many songs and OnHold entries it read, and how many have a genre the bot doesn't
    know or no day; those are kept, and the Songs tab shows them.
-4. Switch: `ssh homeserver 'python ~/xrninsta/xrninsta.py webhook-off --config ~/.config/xrninsta/bot.json'`.
+4. Switch: `ssh homeserver 'python ~/xrnins/xrnins.py webhook-off --config ~/.config/xrnins/bot.json'`.
    Telegram stops posting to the script and the bot here takes the messages, those waiting
    included, within a minute. It also sets the bot's command list.
 5. In the Apps Script editor, delete the trigger that refreshes the Dashboard every 10 minutes, and
@@ -272,8 +303,8 @@ won't run over songs that are already there without `--replace`.
 2. Copy the covers. A zip of the Drive folder works as it is, and so does a folder of PNGs:
 
    ```sh
-   scp output_stories.zip homeserver:~/xrninsta/covers.zip
-   ssh homeserver 'python ~/xrninsta/xrninsta.py covers ~/xrninsta/covers.zip --data ~/xrninsta/data && rm ~/xrninsta/covers.zip'
+   scp output_stories.zip homeserver:~/xrnins/covers.zip
+   ssh homeserver 'python ~/xrnins/xrnins.py covers ~/xrnins/covers.zip --data ~/xrnins/data && rm ~/xrnins/covers.zip'
    ```
 
    It says how far the covers go and which are missing. Add more the same way. A cover with a name
@@ -284,13 +315,13 @@ won't run over songs that are already there without `--replace`.
    on a command line, and refuses the song bot's token:
 
    ```sh
-   ssh -t homeserver 'python ~/xrninsta/xrninsta.py covers-bot --config ~/.config/xrninsta/bot.json'
-   ssh homeserver 'SVDIR=$PREFIX/var/service sv restart xrninsta'
+   ssh -t homeserver 'python ~/xrnins/xrnins.py covers-bot --config ~/.config/xrnins/bot.json'
+   ssh homeserver 'SVDIR=$PREFIX/var/service sv restart xrnins'
    ```
 
    Started after 2am, it takes that day's cover as sent by the script, and starts with tomorrow's.
-4. Switch: `ssh homeserver 'python ~/xrninsta/xrninsta.py webhook-off --covers --config ~/.config/xrninsta/bot.json'`.
-   `check --covers` (add `--data ~/xrninsta/data` for the covers) shows where its messages go.
+4. Switch: `ssh homeserver 'python ~/xrnins/xrnins.py webhook-off --covers --config ~/.config/xrnins/bot.json'`.
+   `check --covers` (add `--data ~/xrnins/data` for the covers) shows where its messages go.
 5. In the cover script's Triggers, delete the daily trigger for `sendDailyStory` before the next
    2am, or both send that night's cover. Don't run `forceSetWebhook` again.
 6. Archive its web app the same way (Deploy, Manage deployments, Archive), so the URL in
@@ -301,10 +332,10 @@ won't run over songs that are already there without `--replace`.
 Python 3.11 or newer, plus `bcrypt`.
 
 ```sh
-python3 server/xrninsta.py --port 5239 --data ./data --users <htpasswd file> --config bot.json
+python3 server/xrnins.py --port 5239 --data ./data --users <htpasswd file> --config bot.json
 ```
 
-Open `http://127.0.0.1:5239/xrninsta/` and sign in as the users file's first user. Without a token
+Open `http://127.0.0.1:5239/xrnins/` and sign in as the users file's first user. Without a token
 in bot.json the page runs and the bot doesn't, and the page says "Bot off". Don't give a laptop
 copy a real bot's token while the server's copy runs: Telegram hands each update to one poller,
 and both log `twice`.
@@ -314,15 +345,16 @@ The page is set in MiSans, the font of every xrn app, served with it (`web/MiSan
 ## Tests
 
 ```sh
-cd server && python3 -m unittest test_xrninsta
+cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (102 tests) drive both bots against a fake Telegram, import a made-up sheet, add made-up
-covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone; the second (13)
-check the page's own arithmetic (`web/model.js`: the Dashboard's groups and counts, the Songs tab's
-find and order, the double click, the error labels and the bot's banner). Every song in them is made up; never add real ones, an export of the
-sheet, or a real cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
+The first (134 tests) drive both bots against a fake Telegram, import a made-up sheet, add made-up
+covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and as
+xrninsta left it; the second (13) check the page's own arithmetic (`web/model.js`: the Dashboard's
+groups and counts, the Songs tab's find and order, the double click, the error labels and the bot's
+banner). Every song in them is made up; never add real ones, an export of the sheet, or a real
+cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 
 The page's screenshots come from a copy of the server run on the laptop with made-up songs and no
@@ -335,8 +367,8 @@ a plain transcript and screenshotted in headless Chromium. Nothing reached Teleg
 
 | | |
 |---|---|
-| `server/xrninsta.py` | the bots, the store, the importer and the page's server, in one file |
-| `server/test_xrninsta.py` | its tests |
+| `server/xrnins.py` | the bots, the store, the importer and the page's server, in one file |
+| `server/test_xrnins.py` | its tests |
 | `server/deploy.sh` | installs or updates it on the home server |
 | `web/` | the page: `index.html`, `app.js` (the DOM), `model.js` (the arithmetic), `style.css`, the icon, and the font with its note (`web/README.md`) |
 | `test/page.test.mjs` | the page's tests |
