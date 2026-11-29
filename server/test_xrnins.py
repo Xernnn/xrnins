@@ -1,6 +1,6 @@
-"""xrninsta: the bot against a fake Telegram, the sheet import, and the page's API over HTTP.
+"""xrnins: the bot against a fake Telegram, the sheet import, and the page's API over HTTP.
 
-Every song and name here is made up. Run: python3 -m unittest test_xrninsta (from server/).
+Every song and name here is made up. Run: python3 -m unittest test_xrnins (from server/).
 """
 import base64
 import concurrent.futures
@@ -23,7 +23,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-import xrninsta as x
+import xrnins as x
 
 CHAT, USER = "100", 7
 
@@ -65,7 +65,7 @@ class FakeTelegram:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = x.Store(os.path.join(self.folder, "data"))
         self.tg = FakeTelegram()
@@ -486,7 +486,7 @@ class Covering(unittest.TestCase):
     """coverbot.gs's Daily Story Bot: today's cover at 2am Sydney time, and /sendnow."""
 
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-covers-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-covers-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = x.Store(os.path.join(self.folder, "data"))
         self.dir = os.path.join(self.folder, "data", "covers")
@@ -724,7 +724,7 @@ class Covering(unittest.TestCase):
         self.tg.updates = [{"ok": False, "error_code": 409, "description": "Conflict: can't use getUpdates method while "
                                                                              "webhook is active; use deleteWebhook to delete the webhook first"}]
         poller.once()
-        self.assertIn("xrninsta.py webhook-off --covers", poller.status["error"])
+        self.assertIn("xrnins.py webhook-off --covers", poller.status["error"])
 
     def test_a_covers_token_thats_the_song_bots_starts_nothing(self):
         conf = {"token": "same", "chat": CHAT, "covers": {"token": "same", "chat": CHAT}}
@@ -735,7 +735,7 @@ class Covering(unittest.TestCase):
 
 class CoverBotSetting(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-coverbot-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-coverbot-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.path = os.path.join(self.folder, "bot.json")
         with open(self.path, "w") as f:
@@ -760,7 +760,7 @@ class SongBotSetting(unittest.TestCase):
     """`song-bot`, the song bot's setup: it asks for the token and the chat, as covers-bot does."""
 
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-songbot-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-songbot-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.path = os.path.join(self.folder, "bot.json")
 
@@ -839,7 +839,7 @@ class CoverUpload(unittest.TestCase):
 
 class AddingCovers(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-addcovers-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-addcovers-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.dir = os.path.join(self.folder, "data", "covers")
 
@@ -895,14 +895,14 @@ class DeployClone(unittest.TestCase):
     def setUp(self):
         import subprocess
         self.run_ = subprocess.run
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-deploy-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-deploy-")
         self.addCleanup(shutil.rmtree, self.folder)
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.clone = os.path.join(self.folder, "repo")
         subprocess.run(["git", "clone", "-q", repo, self.clone], check=True)
         shutil.copy(os.path.join(repo, "server", "deploy.sh"), os.path.join(self.clone, "server"))  # as it is now
         # deploy.sh runs the tests first; these would run this test again.
-        with open(os.path.join(self.clone, "server", "test_xrninsta.py"), "w") as f:
+        with open(os.path.join(self.clone, "server", "test_xrnins.py"), "w") as f:
             f.write("import unittest\n\n\nclass Stand(unittest.TestCase):\n    def test_in(self):\n        pass\n")
         bin_ = os.path.join(self.folder, "bin")
         os.makedirs(bin_)
@@ -913,8 +913,9 @@ class DeployClone(unittest.TestCase):
         self.env = {**os.environ, "PATH": bin_ + os.pathsep + os.environ["PATH"]}
 
     def deploy(self, *args):
+        # Its own stdin, not the test runner's, which the stand-in ssh would otherwise wait on.
         r = self.run_(["sh", os.path.join(self.clone, "server", "deploy.sh"), *args], env=self.env,
-                      capture_output=True, text=True, timeout=60)
+                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr, os.path.exists(self.calls)
 
 
@@ -937,16 +938,59 @@ class Deploying(DeployClone):
         self.assertIn(f"at {head}", said)
 
 
-class DeployingToAPhone(DeployClone):
+class APhone(DeployClone):
     """deploy.sh against a made-up phone: ssh runs each command here, in a home and a $PREFIX of its
-    own, with sv, curl, tailscale and pip as stand-ins. What it writes there is read back."""
+    own, with sv, curl, tailscale, pip and python as stand-ins. What it writes there is read back."""
 
     FAKES = {
         "ssh": '#!/bin/sh\nshift\nexec sh -c "$*"\n',
-        "sv": '#!/bin/sh\necho "sv $*" >> "$HOME/calls"\n',
-        "curl": "#!/bin/sh\nprintf ok\n",
-        "tailscale": '#!/bin/sh\necho "tailscale $*" >> "$HOME/calls"\n',
+        # runit's sv, with no runsv running: `status` fails as it does once one has exited, and a
+        # service it is told about must be there.
+        "sv": """#!/bin/sh
+echo "sv $*" >> "$HOME/calls"
+while [ "${1#-}" != "$1" ]; do
+    if [ "$1" = -w ]; then shift; fi
+    shift
+done
+command=$1
+shift
+[ "$command" = status ] && exit 1
+for service; do
+    case $service in
+        /*) [ -d "$service" ] || exit 1 ;;
+        *) [ -d "$SVDIR/$service" ] || exit 1 ;;
+    esac
+done
+exit 0
+""",
+        # The program answers ok, except /xrnins/health while $HOME/old-on-port says the old one
+        # holds the port.
+        "curl": """#!/bin/sh
+for a; do url=$a; done
+case $url in */xrnins/health) [ -e "$HOME/old-on-port" ] && { printf 'not found'; exit 0; } ;; esac
+printf ok
+""",
+        # Funnel's paths, one "<path> <target>" a line in $HOME/funnel.
+        "tailscale": """#!/bin/sh
+echo "tailscale $*" >> "$HOME/calls"
+paths=$HOME/funnel
+touch "$paths"
+case "$*" in
+    "funnel status --json")
+        echo '{"Web": {"host.example:443": {"Handlers": {'
+        sed 's/^\\([^ ]*\\) \\(.*\\)$/  "\\1": {"Proxy": "\\2"},/' "$paths"
+        echo '}}}}' ;;
+    "funnel status") echo "Funnel on"; cat "$paths" ;;
+    "funnel --bg --set-path "*)
+        grep -v "^$4 " "$paths" > "$paths.new" || true
+        echo "$4 $5" >> "$paths.new"
+        mv "$paths.new" "$paths" ;;
+    *) exit 1 ;;
+esac
+""",
         "pip": "#!/bin/sh\nexit 0\n",
+        # The bots' check at the end: never Telegram from here.
+        "python": '#!/bin/sh\necho "python $*" >> "$HOME/calls"\necho "Bot: @made_up_bot"\n',
     }
 
     def setUp(self):
@@ -969,7 +1013,8 @@ class DeployingToAPhone(DeployClone):
         bin_ = os.path.join(self.home, ".local", "bin")
         os.makedirs(bin_, exist_ok=True)
         with open(os.path.join(bin_, "sv-guard"), "w") as f:
-            f.write(f'#!/bin/sh\necho "sv-guard $*" >> "$HOME/started"\nexit {exits}\n')
+            f.write(f'#!/bin/sh\necho "sv-guard $*" >> "$HOME/started"\necho "sv-guard $*" >> "$HOME/calls"\n'
+                    f'exit {exits}\n')
         os.chmod(os.path.join(bin_, "sv-guard"), 0o755)
 
     def run_script(self, guard_exit):
@@ -982,20 +1027,22 @@ class DeployingToAPhone(DeployClone):
         started = os.path.join(self.home, "started")
         if os.path.exists(started):
             os.remove(started)
-        r = self.run_(["sh", os.path.join(self.service, "xrninsta", "run")], env=self.env, capture_output=True,
+        r = self.run_(["sh", os.path.join(self.service, "xrnins", "run")], env=self.env, capture_output=True,
                       text=True, timeout=30)
         with open(started) as f:
             return r.returncode, f.read().splitlines()
 
+
+class DeployingToAPhone(APhone):
     def test_a_new_service_clears_a_leftover_copy_off_its_port_before_it_starts(self):
         # Every other service's run script calls sv-guard just before its exec line; this one
         # didn't, so a copy left behind by a dead runsv held port 5239 and the new one crashed
         # once a second.
         code, said, _ = self.deploy("phone")
         self.assertEqual(code, 0, said)
-        with open(os.path.join(self.service, "xrninsta", "run")) as f:
+        with open(os.path.join(self.service, "xrnins", "run")) as f:
             run = f.read()
-        program = f"{self.home}/xrninsta/xrninsta.py"
+        program = f"{self.home}/xrnins/xrnins.py"
         self.assertIn(f"{self.home}/.local/bin/sv-guard 5239 {program} || exit 1\nexec python {program} \\\n", run)
         self.assertEqual(self.run_script(0), (0, [f"sv-guard 5239 {program}", f"python {program}"]))
         self.assertEqual(self.run_script(1), (1, [f"sv-guard 5239 {program}"]))  # the port's taken: not started
@@ -1005,11 +1052,11 @@ class DeployingToAPhone(DeployClone):
         # once xrnwallet-sync is renamed xrnwal-sync.
         code, said, _ = self.deploy("phone")
         self.assertEqual(code, 0, said)
-        log_dir = f"{self.prefix}/var/log/sv/xrninsta"
-        with open(os.path.join(self.service, "xrninsta", "log", "run")) as f:
+        log_dir = f"{self.prefix}/var/log/sv/xrnins"
+        with open(os.path.join(self.service, "xrnins", "log", "run")) as f:
             self.assertEqual(f.read(), f'#!{self.prefix}/bin/sh\nmkdir -p "{log_dir}"\nexec svlogd -tt "{log_dir}"\n')
-        self.assertEqual(os.stat(os.path.join(self.service, "xrninsta", "log", "run")).st_mode & 0o777, 0o755)
-        self.assertEqual(sorted(os.listdir(self.service)), ["xrninsta"])  # no half-built copy left
+        self.assertEqual(os.stat(os.path.join(self.service, "xrnins", "log", "run")).st_mode & 0o777, 0o755)
+        self.assertEqual(sorted(os.listdir(self.service)), ["xrnins"])  # no half-built copy left
 
     def test_a_phone_without_sv_guard_gets_no_service(self):
         os.remove(os.path.join(self.home, ".local", "bin", "sv-guard"))
@@ -1020,7 +1067,7 @@ class DeployingToAPhone(DeployClone):
 
     def test_an_update_restarts_the_service_and_leaves_its_run_script_alone(self):
         self.assertEqual(self.deploy("phone")[0], 0)
-        run = os.path.join(self.service, "xrninsta", "run")
+        run = os.path.join(self.service, "xrnins", "run")
         with open(run, "a") as f:
             f.write("# kept\n")
         code, said, _ = self.deploy("phone")
@@ -1028,7 +1075,246 @@ class DeployingToAPhone(DeployClone):
         with open(run) as f:
             self.assertTrue(f.read().endswith("# kept\n"))
         with open(os.path.join(self.home, "calls")) as f:
-            self.assertIn("sv restart xrninsta", f.read().splitlines())
+            self.assertIn("sv restart xrnins", f.read().splitlines())
+
+
+class MovingFromXrninsta(APhone):
+    """The app was xrninsta until 30 Nov 2026: deploy.sh on a made-up phone as xrninsta's deploy.sh
+    left it, moving it over and then run again on top."""
+
+    SONG_TOKEN, COVER_TOKEN = "1234567890:made-up-song-bot-token", "9876543210:made-up-cover-bot-token"
+
+    def setUp(self):
+        super().setUp()
+        self.logs = os.path.join(self.prefix, "var", "log", "sv")
+        self.old, self.new = os.path.join(self.home, "xrninsta"), os.path.join(self.home, "xrnins")
+        self.old_conf = os.path.join(self.home, ".config", "xrninsta")
+        self.new_conf = os.path.join(self.home, ".config", "xrnins")
+
+    @staticmethod
+    def write(path, text, mode=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        if mode is not None:
+            os.chmod(path, mode)
+
+    @staticmethod
+    def read(path):
+        with open(path) as f:
+            return f.read()
+
+    def old_server(self):
+        """xrninsta's service, program, page, songs (the latest in the -wal file), covers, bot.json,
+        log and Funnel path."""
+        self.write(os.path.join(self.old, "xrninsta.py"), "# the old program\n", 0o755)
+        self.write(os.path.join(self.old, "web", "index.html"), '<base href="/xrninsta/">\n')
+        data = os.path.join(self.old, "data")
+        self.write(os.path.join(data, "xrninsta.sqlite"), "the songs")
+        self.write(os.path.join(data, "xrninsta.sqlite-wal"), "the latest songs")
+        self.write(os.path.join(data, "xrninsta.sqlite-shm"), "its index")
+        self.write(os.path.join(data, "covers", "Day_300.png"), "a cover")
+        os.chmod(data, 0o700)
+        self.write(os.path.join(self.old_conf, "bot.json"), json.dumps(
+            {"token": self.SONG_TOKEN, "chat": "100", "covers": {"token": self.COVER_TOKEN, "chat": "200"}}), 0o600)
+        os.chmod(self.old_conf, 0o700)
+        self.write(os.path.join(self.service, "xrninsta", "run"), "#!/bin/sh\nexec python xrninsta.py\n", 0o755)
+        self.write(os.path.join(self.service, "xrninsta", "log", "run"), "#!/bin/sh\nexec svlogd .\n", 0o755)
+        self.write(os.path.join(self.logs, "xrninsta", "current"), "the old log\n")
+        self.write(os.path.join(self.home, "funnel"), "/ http://127.0.0.1:5232\n/xrninsta http://127.0.0.1:5239\n")
+
+    def deploy(self, *args):
+        calls = os.path.join(self.home, "calls")
+        if os.path.exists(calls):
+            os.remove(calls)
+        return super().deploy(*(args or ("phone",)))
+
+    def phone_calls(self):
+        path = os.path.join(self.home, "calls")
+        return self.read(path).splitlines() if os.path.exists(path) else []
+
+    def funnel(self):
+        return sorted(self.read(os.path.join(self.home, "funnel")).splitlines())
+
+    def test_the_old_service_moves_over_with_its_songs_covers_and_bots(self):
+        self.old_server()
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        self.assertFalse(os.path.exists(self.old))
+        data = os.path.join(self.new, "data")
+        self.assertEqual(sorted(os.listdir(data)), ["covers", "xrnins.sqlite", "xrnins.sqlite-shm", "xrnins.sqlite-wal"])
+        self.assertEqual(self.read(os.path.join(data, "xrnins.sqlite")), "the songs")
+        self.assertEqual(self.read(os.path.join(data, "xrnins.sqlite-wal")), "the latest songs")
+        self.assertEqual(self.read(os.path.join(data, "covers", "Day_300.png")), "a cover")
+        self.assertEqual(sorted(os.listdir(self.new)), ["data", "web", "xrnins.py"])
+        self.assertIn('<base href="/xrnins/">', self.read(os.path.join(self.new, "web", "index.html")))
+        # bot.json moved whole, still the owner's alone.
+        self.assertFalse(os.path.exists(self.old_conf))
+        bot = os.path.join(self.new_conf, "bot.json")
+        self.assertEqual(json.loads(self.read(bot))["covers"]["token"], self.COVER_TOKEN)
+        self.assertEqual((os.stat(bot).st_mode & 0o777, os.stat(self.new_conf).st_mode & 0o777), (0o600, 0o700))
+        # The old service is gone from runit's sight, stopped before anything moved.
+        self.assertEqual(sorted(os.listdir(self.service)), ["xrnins"])
+        calls = self.phone_calls()
+        down = calls.index("sv -v -w 15 down xrninsta")
+        retired = calls.index(f"sv exit {self.service}/.xrninsta.old")
+        guarded = calls.index(f"sv-guard 5239 {self.old}/xrninsta.py")
+        self.assertLess(down, retired)
+        self.assertLess(retired, guarded)
+        self.assertLess(guarded, calls.index("tailscale funnel --bg --set-path /xrnins http://127.0.0.1:5239"))
+        run = self.read(os.path.join(self.service, "xrnins", "run"))
+        program = f"{self.new}/xrnins.py"
+        self.assertIn(f"\n{self.home}/.local/bin/sv-guard 5239 {program} || exit 1\nexec python {program} \\\n"
+                      f"  --port 5239 --data {self.new}/data \\\n"
+                      f"  --users {self.home}/.config/xrn-sync/users --config {bot} 2>&1\n", run)
+        self.assertEqual(self.read(os.path.join(self.logs, "xrnins", "current")), "the old log\n")
+        self.assertFalse(os.path.exists(os.path.join(self.logs, "xrninsta")))
+        self.assertEqual(self.funnel(), ["/ http://127.0.0.1:5232", "/xrnins http://127.0.0.1:5239",
+                                         "/xrninsta http://127.0.0.1:5239"])
+        # Both bots are checked where bot.json is now.
+        self.assertIn(f"python {program} check --config {bot}", calls)
+        self.assertIn(f"python {program} check --covers --config {bot} --data {self.new}/data", calls)
+        did = said.split("What it did:")[1]
+        for line in ("stopped the xrninsta service and removed it", f"moved its log to {self.logs}/xrnins",
+                     f"moved {self.old} to {self.new}, songs, covers and all",
+                     f"renamed the songs file to {data}/xrnins.sqlite",
+                     f"moved {self.old_conf} to {self.new_conf}, bot.json and all", "installed the xrnins service",
+                     "/xrnins/health and /xrninsta/health", "published /xrnins", "kept /xrninsta on the same port"):
+            self.assertIn(line, did)
+
+    def test_the_bots_tokens_are_never_printed(self):
+        self.old_server()
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        code, again, _ = self.deploy()
+        self.assertEqual(code, 0, again)
+        for token in (self.SONG_TOKEN, self.COVER_TOKEN):
+            for where, text in (("its output", said + again), ("the phone's commands", "\n".join(self.phone_calls())),
+                                ("the run script", self.read(os.path.join(self.service, "xrnins", "run")))):
+                self.assertNotIn(token.partition(":")[2], text, where)
+
+    def test_running_it_again_moves_nothing_and_keeps_the_songs(self):
+        self.old_server()
+        self.assertEqual(self.deploy()[0], 0)
+        songs = os.path.join(self.new, "data", "xrnins.sqlite")
+        self.write(songs, "the songs and one more")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.read(songs), "the songs and one more")
+        self.assertIn("sv restart xrnins", self.phone_calls())
+        self.assertFalse([c for c in self.phone_calls() if "xrninsta" in c and not c.startswith("tailscale funnel")])
+        self.assertIn("nothing to move", said)
+        self.assertNotIn("covers and all", said)
+        self.assertIn("/xrninsta http://127.0.0.1:5239", self.funnel())
+        self.assertEqual(sorted(os.listdir(self.service)), ["xrnins"])
+
+    def test_a_path_taken_off_by_hand_stays_off(self):
+        self.old_server()
+        self.assertEqual(self.deploy()[0], 0)
+        self.write(os.path.join(self.home, "funnel"), "/ http://127.0.0.1:5232\n/xrnins http://127.0.0.1:5239\n")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.funnel(), ["/ http://127.0.0.1:5232", "/xrnins http://127.0.0.1:5239"])
+
+    def test_a_fresh_phone_gets_no_old_path(self):
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.funnel(), ["/xrnins http://127.0.0.1:5239"])
+        self.assertIn("nothing to move", said)
+
+    def test_a_move_stopped_half_way_is_finished_by_the_next_run(self):
+        # As a run cut off after the folder and the -wal file moved, before the songs file did.
+        self.old_server()
+        shutil.rmtree(os.path.join(self.service, "xrninsta"))
+        os.rename(self.old, self.new)
+        data = os.path.join(self.new, "data")
+        os.rename(os.path.join(data, "xrninsta.sqlite-wal"), os.path.join(data, "xrnins.sqlite-wal"))
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(sorted(os.listdir(data)), ["covers", "xrnins.sqlite", "xrnins.sqlite-shm", "xrnins.sqlite-wal"])
+        self.assertEqual(self.read(os.path.join(data, "xrnins.sqlite-wal")), "the latest songs")
+        self.assertEqual(json.loads(self.read(os.path.join(self.new_conf, "bot.json")))["chat"], "100")
+        self.assertFalse(os.path.exists(self.old_conf))
+
+    def assert_nothing_changed(self):
+        self.assertEqual(self.read(os.path.join(self.old, "data", "xrninsta.sqlite-wal")), "the latest songs")
+        self.assertTrue(os.path.isfile(os.path.join(self.old_conf, "bot.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.service, "xrninsta", "run")))
+        self.assertFalse(os.path.exists(os.path.join(self.service, "xrnins")))
+        self.assertFalse([c for c in self.phone_calls() if c.startswith(("sv ", "tailscale ", "python "))])
+
+    def test_both_folders_there_changes_nothing(self):
+        self.old_server()
+        self.write(os.path.join(self.new, "data", "xrnins.sqlite"), "other songs")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn(f"Both {self.old} and {self.new} are here, so nothing was changed", said)
+        self.assert_nothing_changed()
+        self.assertEqual(self.read(os.path.join(self.new, "data", "xrnins.sqlite")), "other songs")
+
+    def test_both_configs_there_changes_nothing(self):
+        self.old_server()
+        self.write(os.path.join(self.new_conf, "bot.json"), "{}")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn(f"Both {self.old_conf} and {self.new_conf} are here, so nothing was changed", said)
+        self.assert_nothing_changed()
+        self.assertFalse(os.path.exists(self.new))
+        self.assertEqual(self.read(os.path.join(self.new_conf, "bot.json")), "{}")
+
+    def test_both_songs_files_there_changes_nothing(self):
+        self.old_server()
+        self.write(os.path.join(self.old, "data", "xrnins.sqlite"), "other songs")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("Both xrninsta.sqlite and xrnins.sqlite are in", said)
+        self.assert_nothing_changed()
+        self.assertFalse(os.path.exists(self.new))
+
+    def test_without_sv_guard_nothing_changes(self):
+        self.old_server()
+        os.remove(os.path.join(self.home, ".local", "bin", "sv-guard"))
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("phone/install-sv-guard", said)
+        self.assert_nothing_changed()
+        self.assertFalse(os.path.exists(self.new))
+
+    def test_failing_tests_change_nothing(self):
+        self.old_server()
+        with open(os.path.join(self.clone, "server", "test_xrnins.py"), "w") as f:
+            f.write("import unittest\n\n\nclass Stand(unittest.TestCase):\n    def test_out(self):\n        self.fail()\n")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("The tests failed", said)
+        self.assert_nothing_changed()
+        self.assertFalse(os.path.exists(self.new))
+
+    def test_a_port_still_taken_leaves_the_songs_where_they_were_until_run_again(self):
+        self.old_server()
+        self.guard(1)
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("the songs were not moved", said)
+        self.assertEqual(self.read(os.path.join(self.old, "data", "xrninsta.sqlite-wal")), "the latest songs")
+        self.assertTrue(os.path.isfile(os.path.join(self.old_conf, "bot.json")))
+        self.assertFalse(os.path.exists(self.new))
+        self.assertFalse(os.path.exists(os.path.join(self.service, "xrnins")))
+        # Whatever held it has gone: the same command carries on from where it stopped.
+        self.guard(0)
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.read(os.path.join(self.new, "data", "xrnins.sqlite-wal")), "the latest songs")
+        self.assertFalse(os.path.exists(self.old))
+        self.assertEqual(sorted(os.listdir(self.service)), ["xrnins"])
+
+    def test_an_old_copy_on_the_port_is_not_taken_for_this_one(self):
+        # It answers /health as this one does, and /xrninsta/health, but not /xrnins/health.
+        self.write(os.path.join(self.home, "old-on-port"), "")
+        code, said, _ = self.deploy()
+        self.assertEqual(code, 1)
+        self.assertIn("It answers /health but not /xrnins/health, so it isn't this program", said)
+        self.assertFalse([c for c in self.phone_calls() if c.startswith("tailscale funnel --bg")])
 
 
 def write_xlsx(path, sheets):
@@ -1101,7 +1387,7 @@ class Importing(Base):
 
 
 class Version(unittest.TestCase):
-    """xrninsta had no version until 1.0.0: one constant, said by the README and `--version`."""
+    """xrnins had no version until 1.0.0: one constant, said by the README and `--version`."""
 
     def test_it_is_dotted_numbers(self):
         self.assertRegex(x.VERSION, r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -1115,7 +1401,7 @@ class Version(unittest.TestCase):
         with mock.patch("sys.stdout", out), self.assertRaises(SystemExit) as stop:
             x.main(["--version"])
         self.assertEqual(stop.exception.code, 0)
-        self.assertEqual(out.getvalue().strip(), f"xrninsta {x.VERSION}")
+        self.assertEqual(out.getvalue().strip(), f"xrnins {x.VERSION}")
 
 
 class Page(unittest.TestCase):
@@ -1124,7 +1410,7 @@ class Page(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import bcrypt
-        cls.folder = tempfile.mkdtemp(prefix="xrninsta-http-")
+        cls.folder = tempfile.mkdtemp(prefix="xrnins-http-")
         users = os.path.join(cls.folder, "users")
         with open(users, "w") as f:
             for name in ("owner", "guest"):
@@ -1132,7 +1418,7 @@ class Page(unittest.TestCase):
         web = os.path.join(cls.folder, "web")
         os.makedirs(web)
         with open(os.path.join(web, "index.html"), "w") as f:
-            f.write("<!doctype html><title>xrninsta</title>")
+            f.write("<!doctype html><title>xrnins</title>")
         cls.store = x.Store(os.path.join(cls.folder, "data"))
         x.Handler.app = {"store": cls.store, "login": x.Login(users), "poller": None, "web": web}
         x.FAIL_DELAY_S = 0
@@ -1169,7 +1455,7 @@ class Page(unittest.TestCase):
     def test_only_the_owner_signs_in(self):
         self.assertEqual(self.call("GET", "/api/data", user=None)[0], 401)
         self.assertEqual(self.call("GET", "/api/data", user="guest")[0], 403)
-        status, doc = self.call("GET", "/xrninsta/api/data")
+        status, doc = self.call("GET", "/xrnins/api/data")
         self.assertEqual(status, 200)
         self.assertEqual(doc["genres"], x.GENRES)
         self.assertEqual(self.call("GET", "/health", user=None), (200, "ok"))
@@ -1196,7 +1482,7 @@ class Page(unittest.TestCase):
         r = c.getresponse()
         self.assertEqual(r.read(), b"ok")  # deploy.sh and the hub's monitor wait for exactly this
         c.close()
-        self.assertEqual(r.getheader("Server").strip(), f"xrninsta/{x.VERSION}")
+        self.assertEqual(r.getheader("Server").strip(), f"xrnins/{x.VERSION}")
 
     def test_add_edit_and_delete_a_song(self):
         self.store.add_song("Existing", "VSTRA", "VPOP", 7)
@@ -1402,12 +1688,12 @@ class Page(unittest.TestCase):
 
     def test_the_cookie_signs_the_page_in(self):
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
-        c.request("POST", "/xrninsta/session", headers={"Authorization": "Basic " + base64.b64encode(b"owner:pw").decode()})
+        c.request("POST", "/xrnins/session", headers={"Authorization": "Basic " + base64.b64encode(b"owner:pw").decode()})
         r = c.getresponse()
         r.read()
         cookie = r.getheader("Set-Cookie").split(";")[0]
         self.assertIn("Path=/", r.getheader("Set-Cookie"))
-        c.request("GET", "/api/data", headers={"Cookie": cookie, "X-Xrn-Client": "xrninsta"})
+        c.request("GET", "/api/data", headers={"Cookie": cookie, "X-Xrn-Client": "xrnins"})
         r = c.getresponse()
         r.read()
         self.assertEqual(r.status, 200)
@@ -1426,7 +1712,7 @@ class Page(unittest.TestCase):
         return f"{body}.{login.mac(body, login.password_tag(user))}"
 
     def as_page(self, cookie):
-        return {"Cookie": f"{x.SESSION_COOKIE}={cookie}", "X-Xrn-Client": "xrninsta"}
+        return {"Cookie": f"{x.SESSION_COOKIE}={cookie}", "X-Xrn-Client": "xrnins"}
 
     def shared_list(self):
         """signed-out.json beside the users file: what every server that takes the cookie reads."""
@@ -1464,7 +1750,7 @@ class Page(unittest.TestCase):
         # a stolen one) went on signing in, here and on the hub, habits and blocks pages.
         expires = int(time.time()) + 8100
         mine, other = self.a_cookie(expires), self.a_cookie(expires + 1)
-        self.assertEqual(self.call("DELETE", "/xrninsta/session", user=None, headers=self.as_page(mine))[0], 200)
+        self.assertEqual(self.call("DELETE", "/xrnins/session", user=None, headers=self.as_page(mine))[0], 200)
         self.assertEqual(self.call("GET", "/api/data", user=None, headers=self.as_page(mine))[0], 401)
         self.assertEqual(self.call("GET", "/api/data", user=None, headers=self.as_page(other))[0], 200)
         self.assertEqual(self.read_list()[self.hash_of(mine)], expires)
@@ -1516,8 +1802,8 @@ class Page(unittest.TestCase):
         go = os.path.join(self.folder, "go")
         script = ("import os, sys, time\n"
                   "sys.path.insert(0, sys.argv[1])\n"
-                  "import xrninsta\n"
-                  "out = xrninsta.SignedOut(sys.argv[2])\n"
+                  "import xrnins\n"
+                  "out = xrnins.SignedOut(sys.argv[2])\n"
                   "while not os.path.exists(sys.argv[4]): time.sleep(0.001)\n"
                   "for i in range(30): out.add(f'{sys.argv[3]}-{i}.4000000000.x')\n")
         here_dir = os.path.dirname(os.path.abspath(x.__file__))
@@ -1559,8 +1845,18 @@ class Page(unittest.TestCase):
         self.assertEqual((doc["covers"]["send"]["state"], doc["covers"]["bot"]["state"]), ("missing", "starting"))
 
     def test_the_page_and_nothing_outside_web(self):
-        self.assertEqual(self.call("GET", "/xrninsta/", user=None)[0], 200)
-        for path in ("/../xrninsta.py", "/xrninsta.py", "/.hidden.html"):
+        self.assertEqual(self.call("GET", "/xrnins/", user=None)[0], 200)
+        for path in ("/../xrnins.py", "/xrnins.py", "/.hidden.html"):
+            self.assertEqual(self.call("GET", path, user=None)[0], 404, path)
+
+    def test_the_old_name_still_reaches_it(self):
+        # xrnins was xrninsta until 30 Nov 2026; /xrninsta stays published, to this port, until
+        # it is taken off by hand. Only the whole name is its path.
+        self.assertEqual(self.call("GET", "/xrninsta/health", user=None), (200, "ok"))
+        self.assertEqual(self.call("GET", "/xrninsta", user=None)[0], 200)
+        self.assertEqual(self.call("GET", "/xrninsta/api/data"), self.call("GET", "/xrnins/api/data"))
+        self.assertEqual(self.call("GET", "/xrninsta/api/data", user=None)[0], 401)
+        for path in ("/xrninstax/health", "/xrninsx/health", "/xrninsta/xrnins.py"):
             self.assertEqual(self.call("GET", path, user=None)[0], 404, path)
 
     def test_the_page_gets_its_font(self):
@@ -1569,7 +1865,7 @@ class Page(unittest.TestCase):
         with open(os.path.join(self.folder, "web", "MiSansLatinVF.woff2"), "wb") as f:
             f.write(font)
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
-        c.request("GET", "/xrninsta/MiSansLatinVF.woff2")
+        c.request("GET", "/xrnins/MiSansLatinVF.woff2")
         r = c.getresponse()
         self.assertEqual((r.status, r.getheader("Content-Type"), r.read()), (200, "font/woff2", font))
         c.close()
@@ -1587,7 +1883,7 @@ class Page(unittest.TestCase):
         os.replace(self.tokens_path() + ".test", self.tokens_path())
 
     @staticmethod
-    def a_token(services=("xrninsta",), user="owner"):
+    def a_token(services=("xrnins",), user="owner"):
         """(a device token, its entry in the file)."""
         token_id = os.urandom(4).hex()
         secret = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
@@ -1613,9 +1909,21 @@ class Page(unittest.TestCase):
     def test_a_device_token_signs_in_as_its_user(self):
         token, entry = self.a_token()
         self.write_tokens([entry])
-        status, body, _ = self.device_call(f"Bearer {token}", "198.18.7.1", path="/xrninsta/api/data")
+        status, body, _ = self.device_call(f"Bearer {token}", "198.18.7.1", path="/xrnins/api/data")
         self.assertEqual(200, status)
         self.assertEqual(self.device_call("Basic " + base64.b64encode(b"owner:pw").decode(), "198.18.7.1")[1], body, "owner's, as the password reads them")
+
+    def test_a_token_made_for_the_old_name_still_signs_in(self):
+        # xrn-device made tokens for the service "xrninsta" until the rename on 30 Nov 2026.
+        old, entry = self.a_token(services=("xrninsta",))
+        both, both_entry = self.a_token(services=("xrnrule", "xrninsta", "xrnins"))
+        self.write_tokens([entry, both_entry])
+        self.assertEqual(200, self.bearer(old, "198.18.7.14"))
+        self.assertEqual(200, self.bearer(both, "198.18.7.14"))
+        seen = os.path.join(os.path.dirname(x.Handler.app["login"].users_path), "device-seen")
+        with open(os.path.join(seen, "xrnins.json"), encoding="utf-8") as f:
+            self.assertIn(entry["id"], json.load(f), "noted under the new name")
+        self.assertFalse(os.path.exists(os.path.join(seen, "xrninsta.json")))
 
     def test_a_token_for_other_services_is_refused_and_guessed_nothing(self):
         token, entry = self.a_token(services=("xrnrule", "xrnnote"))
@@ -1624,7 +1932,7 @@ class Page(unittest.TestCase):
         for _ in range(x.FAIL_LIMIT + 2):
             status, body, res = self.device_call(f"Bearer {token}", addr)
             self.assertEqual(403, status)
-            self.assertIn(b"xrninsta", body)
+            self.assertIn(b"xrnins", body)
             self.assertIsNone(res.getheader("WWW-Authenticate"))
         self.assertEqual(200, self.with_password(addr), "not locked out: it guessed nothing")
 
@@ -1693,7 +2001,7 @@ class Page(unittest.TestCase):
     def test_an_entry_not_as_it_should_be_signs_no_one_in(self):
         token, entry = self.a_token()
         for bad in (dict(entry, sha256="\u00e9" * 64), dict(entry, sha256=entry["sha256"].upper()),
-                    dict(entry, user="../owner"), dict(entry, user=["owner"]), dict(entry, services="xrninsta"),
+                    dict(entry, user="../owner"), dict(entry, user=["owner"]), dict(entry, services="xrnins"),
                     {k: v for k, v in entry.items() if k != "services"}):
             self.write_tokens([bad, "not an entry"])
             self.assertEqual(401, self.bearer(token, "198.18.7.9"), bad)
@@ -1711,7 +2019,7 @@ class Page(unittest.TestCase):
         token, entry = self.a_token()
         gone, revoked = self.a_token()
         self.write_tokens([entry, revoked])
-        seen = os.path.join(os.path.dirname(x.Handler.app["login"].users_path), "device-seen", "xrninsta.json")
+        seen = os.path.join(os.path.dirname(x.Handler.app["login"].users_path), "device-seen", "xrnins.json")
 
         def written():
             st = os.stat(seen)

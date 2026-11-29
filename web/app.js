@@ -1,10 +1,10 @@
-// xrninsta's page: the sheet's Dashboard, its Songs and its OnHold, on the home server.
+// xrnins's page: the sheet's Dashboard, its Songs and its OnHold, on the home server.
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import { botLabel, dashboard, failLabel, holdList, secondClick, songList } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
-const CLIENT = { 'X-Xrn-Client': 'xrninsta' };
+const CLIENT = { 'X-Xrn-Client': 'xrnins' };
 // A mouse and keyboard: put the cursor in a row that opens. On a phone that would pop the keyboard.
 const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 
@@ -320,10 +320,10 @@ document.addEventListener('keydown', (e) => {
 });
 $('#song-genre').addEventListener('change', renderSongs);
 $('#song-sort').addEventListener('change', () => {
-  try { localStorage.setItem('xrninsta.songSort', $('#song-sort').value); } catch { /* private window */ }
+  try { localStorage.setItem('xrnins.songSort', $('#song-sort').value); } catch { /* private window */ }
   renderSongs();
 });
-try { const sort = localStorage.getItem('xrninsta.songSort'); if (sort === 'old' || sort === 'new') $('#song-sort').value = sort; } catch { /* private window */ }
+try { const sort = localStorage.getItem('xrnins.songSort'); if (sort === 'old' || sort === 'new') $('#song-sort').value = sort; } catch { /* private window */ }
 
 $('#add-song').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -460,11 +460,11 @@ function remove(table, record, question) {
 function showTab(name) {
   for (const b of document.querySelectorAll('[role=tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const s of document.querySelectorAll('.tab')) s.hidden = s.id !== `tab-${name}`;
-  try { localStorage.setItem('xrninsta.tab', name); } catch { /* private window */ }
+  try { localStorage.setItem('xrnins.tab', name); } catch { /* private window */ }
   if (data && stale.has(name)) RENDER[name]();
 }
 
 for (const b of document.querySelectorAll('[role=tab]')) b.addEventListener('click', () => showTab(b.dataset.tab));
-try { const saved = localStorage.getItem('xrninsta.tab'); if (saved) showTab(saved); } catch { /* private window */ }
+try { const saved = localStorage.getItem('xrnins.tab'); if (saved) showTab(saved); } catch { /* private window */ }
 
 load();

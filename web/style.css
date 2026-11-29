@@ -1,4 +1,4 @@
-/* xrninsta: the Google Sheet it replaced, as a page. The sheet's fills (green headers, yellow cells
+/* xrnins: the Google Sheet it replaced, as a page. The sheet's fills (green headers, yellow cells
    to type in, the pink artist rows, the genre colours), its frozen top rows and its tabs along the
    bottom; tables, not cards. No inline styles: the CSP forbids them, so the script sets each
    genre's colour through CSSOM. */
