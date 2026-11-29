@@ -47,7 +47,7 @@ jobs:
           py="${{ steps.py312.outputs.python-path }}"
           "$py" --version
           "$py" -m pip install --quiet bcrypt
-          "$py" -m unittest test_xrninsta
+          "$py" -m unittest test_xrnins
 
       - name: Server and deploy tests, Python 3.14
         if: ${{ !cancelled() }}
@@ -56,4 +56,4 @@ jobs:
           py="${{ steps.py314.outputs.python-path }}"
           "$py" --version
           "$py" -m pip install --quiet bcrypt
-          "$py" -m unittest test_xrninsta
+          "$py" -m unittest test_xrnins
