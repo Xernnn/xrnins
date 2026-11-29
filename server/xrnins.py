@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""xrninsta: the Telegram bot that keeps the song-of-the-day list, and a page to look through it.
+"""xrnins: the Telegram bot that keeps the song-of-the-day list, and a page to look through it.
 
 It used to be a Google Apps Script bound to a Google Sheet (apps-script/code.gs). This is the same
 bot on the home server: the songs live in an SQLite file, the bot asks Telegram for new messages
-itself (long polling, so it needs no public address), and the page at /xrninsta stands in for the
+itself (long polling, so it needs no public address), and the page at /xrnins stands in for the
 sheet. Standard library only, plus `bcrypt` to read the shared users file, like the sync servers.
 
     GET    /health                  200 "ok", no login (for monitoring)
@@ -24,19 +24,19 @@ device token (`Authorization: Bearer xrndev_...`, a login of its own for one dev
 services it names, made and revoked by the server's owner in device-tokens.json beside the users
 file; see DeviceTokens) or the shared sign-in cookie with an X-Xrn-Client header. Any other path serves web/. Signing out ends
 that one cookie: its SHA-256 goes on signed-out.json beside the users file and session.key until it
-would have run out, a list that xrnhub, xrnloops-sync and xrnrule-sync (which take the same cookie)
+would have run out, a list that xrnhub, xrnloop-sync and xrnrule-sync (which take the same cookie)
 also write to and refuse.
 
-    python3 xrninsta.py --data ~/xrninsta/data --users ~/.config/xrn-sync/users \\
-        --config ~/.config/xrninsta/bot.json [--port 5239]
-    python3 xrninsta.py --version
-    python3 xrninsta.py song-bot --config ~/.config/xrninsta/bot.json
-    python3 xrninsta.py import <export.xlsx> --data ~/xrninsta/data [--replace]
-    python3 xrninsta.py check --config ~/.config/xrninsta/bot.json
-    python3 xrninsta.py webhook-off --config ~/.config/xrninsta/bot.json
-    python3 xrninsta.py covers <zip or folder of Day_<n>.png> --data ~/xrninsta/data
-    python3 xrninsta.py covers-bot --config ~/.config/xrninsta/bot.json
-    python3 xrninsta.py check|webhook-off --covers --config ~/.config/xrninsta/bot.json [--data ...]
+    python3 xrnins.py --data ~/xrnins/data --users ~/.config/xrn-sync/users \\
+        --config ~/.config/xrnins/bot.json [--port 5239]
+    python3 xrnins.py --version
+    python3 xrnins.py song-bot --config ~/.config/xrnins/bot.json
+    python3 xrnins.py import <export.xlsx> --data ~/xrnins/data [--replace]
+    python3 xrnins.py check --config ~/.config/xrnins/bot.json
+    python3 xrnins.py webhook-off --config ~/.config/xrnins/bot.json
+    python3 xrnins.py covers <zip or folder of Day_<n>.png> --data ~/xrnins/data
+    python3 xrnins.py covers-bot --config ~/.config/xrnins/bot.json
+    python3 xrnins.py check|webhook-off --covers --config ~/.config/xrnins/bot.json [--data ...]
 
 bot.json is {"token": "<from BotFather>", "chat": "<the one chat it answers>"}, readable only by
 you, which `song-bot` writes. The chat is the number Telegram gives it; with none, or one that isn't
@@ -121,7 +121,7 @@ CHAT_ID = re.compile(r"-?[0-9]{1,20}")
 
 # ---- the server ---------------------------------------------------------------------------------
 
-PREFIX = "/xrninsta"
+PREFIX = "/xrnins"
 MAX_BODY = 64 * 1024
 AUTH_CACHE_S = 600
 FAIL_DELAY_S = 2
@@ -316,7 +316,7 @@ class Store:
 
     def __init__(self, folder):
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        self.path = os.path.join(folder, "xrninsta.sqlite")
+        self.path = os.path.join(folder, "xrnins.sqlite")
         self.lock = threading.RLock()
         self.db = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
         self.db.row_factory = sqlite3.Row
@@ -443,7 +443,7 @@ class Telegram:
         """[method] with a PNG: [fields] as the form's fields and [content] as its file [name]. The
         cover goes up from disk, where the script handed Telegram a blob from Drive, so it needs no
         public address."""
-        boundary = "xrninsta-" + secrets.token_hex(16)
+        boundary = "xrnins-" + secrets.token_hex(16)
         parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
                  for k, v in fields.items()]
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
@@ -1141,7 +1141,7 @@ class Poller:
         self.bot = bot
         self.name = name  # in the log
         self.offset_key = offset_key  # each bot keeps its own place in its own updates
-        self.switch = switch  # the xrninsta.py command that moves its messages here
+        self.switch = switch  # the xrnins.py command that moves its messages here
         self.status = {"state": "starting", "since": now_ms(), "lastPoll": None, "error": ""}
         # A chat it can't answer is said once it starts, not first after a poll that worked.
         problem = bot.chat.problem()
@@ -1168,7 +1168,7 @@ class Poller:
             # description tells them apart, and webhook-off does nothing for the second.
             if code == 409 and "webhook" in said.lower():
                 self.note("webhook", "Telegram still sends this bot's messages elsewhere (the Apps Script). "
-                                     f"Run `xrninsta.py {self.switch}` to move them here.")
+                                     f"Run `xrnins.py {self.switch}` to move them here.")
                 return 30
             if code == 409:
                 self.note("twice", f"another copy of the bot is taking its messages; stop the old process ({said})")
@@ -1536,7 +1536,7 @@ def import_xlsx(store, path, replace=False):
 
 class SignedOut:
     """The cookies signed out on any server that shares the users file and session.key (xrnhub,
-    xrnloops-sync and xrnrule-sync too): signed-out.json beside them, {sha256 of the cookie: when it
+    xrnloop-sync and xrnrule-sync too): signed-out.json beside them, {sha256 of the cookie: when it
     would have run out}."""
 
     def __init__(self, path):
@@ -1620,7 +1620,7 @@ class DeviceTokens:
     users file, which no server writes:
 
         {"tokens": [{"id": "<8 hex>", "user": "alex", "device": "laptop",
-                     "services": ["xrnloops", "xrnrule"], "sha256": "<SHA-256 of the secret, hex>",
+                     "services": ["xrnloop", "xrnrule"], "sha256": "<SHA-256 of the secret, hex>",
                      "created": <unix seconds>}]}
 
     Only the secret's SHA-256 is kept, so a copy of the file signs no one in; the secret is 32
@@ -1742,7 +1742,7 @@ class Login:
         self.users_path = users_path
         self.session_key = load_session_key(os.path.join(os.path.dirname(users_path), "session.key"))
         self.signed_out = SignedOut(os.path.join(os.path.dirname(users_path), "signed-out.json"))
-        self.devices = DeviceTokens(users_path, "xrninsta")
+        self.devices = DeviceTokens(users_path, "xrnins")
         self.cache = {}
         self.fail_lock = threading.Lock()
         self.fail_settled = threading.Condition(self.fail_lock)  # a login being checked has been settled
@@ -2046,7 +2046,7 @@ def clean_hold(doc):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = f"xrninsta/{VERSION}"
+    server_version = f"xrnins/{VERSION}"
     sys_version = ""
     protocol_version = "HTTP/1.1"
     # Headers and body go out as two writes. On a kept connection, Nagle's algorithm held the
@@ -2180,12 +2180,12 @@ class Handler(BaseHTTPRequestHandler):
                     login.settle_guess(addr, (login.basic_login(header) or ("",))[0], right)
             if elsewhere:
                 # Its secret was right, so it guessed nothing; a 401 would say the token is wrong.
-                self.send(403, "this device's login doesn't reach xrninsta")
+                self.send(403, "this device's login doesn't reach xrnins")
                 return None
             if not user:
                 if header:
                     time.sleep(FAIL_DELAY_S)
-                challenge = {} if self.headers.get("X-Xrn-Client") else {"WWW-Authenticate": 'Basic realm="xrninsta"'}
+                challenge = {} if self.headers.get("X-Xrn-Client") else {"WWW-Authenticate": 'Basic realm="xrnins"'}
                 self.send(401, "login required", headers=challenge)
                 return None
         if user != next(iter(login.names()), None):
@@ -2423,7 +2423,7 @@ def serve(args):
                    "web": os.path.expanduser(args.web)}
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
-    log(f"xrninsta on http://{args.host}:{args.port}, data in {store.path}")
+    log(f"xrnins on http://{args.host}:{args.port}, data in {store.path}")
     srv.serve_forever()
 
 
@@ -2431,7 +2431,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     here = os.path.dirname(os.path.abspath(__file__))
     if argv[:1] == ["import"]:
-        p = argparse.ArgumentParser(prog="xrninsta.py import")
+        p = argparse.ArgumentParser(prog="xrnins.py import")
         p.add_argument("file")
         p.add_argument("--data", required=True)
         p.add_argument("--replace", action="store_true", help="drop what's there first")
@@ -2443,7 +2443,7 @@ def main(argv=None):
                   "they're kept, and the page shows them.")
         return
     if argv[:1] in (["check"], ["webhook-off"]):
-        p = argparse.ArgumentParser(prog=f"xrninsta.py {argv[0]}")
+        p = argparse.ArgumentParser(prog=f"xrnins.py {argv[0]}")
         p.add_argument("--config", required=True)
         p.add_argument("--covers", action="store_true", help='the Daily Story Bot ("covers" in bot.json), not the song bot')
         p.add_argument("--data", help="with check --covers: where the covers folder is, to say how far they go")
@@ -2457,7 +2457,7 @@ def main(argv=None):
                 raise SystemExit(f"Telegram refused the token: {me.get('description', 'no answer')}")
             url = (hook.get("url") or "").partition("?")[0]  # the rest is the script's key
             fault = Chat(chat, 'under "covers" in bot.json' if a.covers else "in bot.json", "").fault()
-            who = f"no one: {fault}; `xrninsta.py {'covers-bot' if a.covers else 'song-bot'}` sets it" if fault else chat
+            who = f"no one: {fault}; `xrnins.py {'covers-bot' if a.covers else 'song-bot'}` sets it" if fault else chat
             print(f"Bot: @{me['result'].get('username')} · answers {who}")
             if url:
                 print(f"Messages go to: {url} (the Apps Script) · {hook.get('pending_update_count', 0)} waiting")
@@ -2478,24 +2478,24 @@ def main(argv=None):
         print("Done: Telegram stops posting to the Apps Script, and the bot here picks messages up within a minute.")
         return
     if argv[:1] == ["song-bot"]:
-        p = argparse.ArgumentParser(prog="xrninsta.py song-bot",
+        p = argparse.ArgumentParser(prog="xrnins.py song-bot",
                                     description="asks for the song bot's token and chat, and puts them in bot.json")
         p.add_argument("--config", required=True)
         a = p.parse_args(argv[1:])
         os.makedirs(os.path.dirname(os.path.abspath(os.path.expanduser(a.config))), mode=0o700, exist_ok=True)
         set_song_bot(a.config, getpass.getpass("Song bot token: "), input("Chat id: "))
-        print(f"Written in {a.config}. Restart xrninsta to start the bot.")
+        print(f"Written in {a.config}. Restart xrnins to start the bot.")
         return
     if argv[:1] == ["covers-bot"]:
-        p = argparse.ArgumentParser(prog="xrninsta.py covers-bot",
+        p = argparse.ArgumentParser(prog="xrnins.py covers-bot",
                                     description="asks for the Daily Story Bot's token and chat, and puts them in bot.json")
         p.add_argument("--config", required=True)
         a = p.parse_args(argv[1:])
         set_covers_bot(a.config, getpass.getpass("Daily Story Bot token: "), input("Chat id: "))
-        print(f'Written under "covers" in {a.config}. Restart xrninsta to start the bot.')
+        print(f'Written under "covers" in {a.config}. Restart xrnins to start the bot.')
         return
     if argv[:1] == ["covers"]:
-        p = argparse.ArgumentParser(prog="xrninsta.py covers", description="add covers: Day_<n>.png files, from a zip or a folder")
+        p = argparse.ArgumentParser(prog="xrnins.py covers", description="add covers: Day_<n>.png files, from a zip or a folder")
         p.add_argument("source", help="a zip (as Drive downloads a folder) or a folder")
         p.add_argument("--data", required=True)
         a = p.parse_args(argv[1:])
@@ -2508,10 +2508,10 @@ def main(argv=None):
             print(covers_summary(folder, cover_day(datetime.datetime.now(zone).date())))
         return
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--version", action="version", version=f"xrninsta {VERSION}")
+    p.add_argument("--version", action="version", version=f"xrnins {VERSION}")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=5239)
-    p.add_argument("--data", required=True, help="where xrninsta.sqlite lives")
+    p.add_argument("--data", required=True, help="where xrnins.sqlite lives")
     p.add_argument("--users", required=True, help="htpasswd file with bcrypt hashes, shared with the sync servers")
     p.add_argument("--config", required=True, help='bot.json: {"token": ..., "chat": ...}')
     p.add_argument("--web", default=os.path.join(here, "web"))

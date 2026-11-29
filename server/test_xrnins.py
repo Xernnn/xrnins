@@ -1,6 +1,6 @@
-"""xrninsta: the bot against a fake Telegram, the sheet import, and the page's API over HTTP.
+"""xrnins: the bot against a fake Telegram, the sheet import, and the page's API over HTTP.
 
-Every song and name here is made up. Run: python3 -m unittest test_xrninsta (from server/).
+Every song and name here is made up. Run: python3 -m unittest test_xrnins (from server/).
 """
 import base64
 import concurrent.futures
@@ -23,7 +23,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-import xrninsta as x
+import xrnins as x
 
 CHAT, USER = "100", 7
 
@@ -65,7 +65,7 @@ class FakeTelegram:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = x.Store(os.path.join(self.folder, "data"))
         self.tg = FakeTelegram()
@@ -486,7 +486,7 @@ class Covering(unittest.TestCase):
     """coverbot.gs's Daily Story Bot: today's cover at 2am Sydney time, and /sendnow."""
 
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-covers-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-covers-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = x.Store(os.path.join(self.folder, "data"))
         self.dir = os.path.join(self.folder, "data", "covers")
@@ -724,7 +724,7 @@ class Covering(unittest.TestCase):
         self.tg.updates = [{"ok": False, "error_code": 409, "description": "Conflict: can't use getUpdates method while "
                                                                              "webhook is active; use deleteWebhook to delete the webhook first"}]
         poller.once()
-        self.assertIn("xrninsta.py webhook-off --covers", poller.status["error"])
+        self.assertIn("xrnins.py webhook-off --covers", poller.status["error"])
 
     def test_a_covers_token_thats_the_song_bots_starts_nothing(self):
         conf = {"token": "same", "chat": CHAT, "covers": {"token": "same", "chat": CHAT}}
@@ -735,7 +735,7 @@ class Covering(unittest.TestCase):
 
 class CoverBotSetting(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-coverbot-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-coverbot-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.path = os.path.join(self.folder, "bot.json")
         with open(self.path, "w") as f:
@@ -760,7 +760,7 @@ class SongBotSetting(unittest.TestCase):
     """`song-bot`, the song bot's setup: it asks for the token and the chat, as covers-bot does."""
 
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-songbot-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-songbot-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.path = os.path.join(self.folder, "bot.json")
 
@@ -839,7 +839,7 @@ class CoverUpload(unittest.TestCase):
 
 class AddingCovers(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-addcovers-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-addcovers-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.dir = os.path.join(self.folder, "data", "covers")
 
@@ -895,14 +895,14 @@ class DeployClone(unittest.TestCase):
     def setUp(self):
         import subprocess
         self.run_ = subprocess.run
-        self.folder = tempfile.mkdtemp(prefix="xrninsta-deploy-")
+        self.folder = tempfile.mkdtemp(prefix="xrnins-deploy-")
         self.addCleanup(shutil.rmtree, self.folder)
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.clone = os.path.join(self.folder, "repo")
         subprocess.run(["git", "clone", "-q", repo, self.clone], check=True)
         shutil.copy(os.path.join(repo, "server", "deploy.sh"), os.path.join(self.clone, "server"))  # as it is now
         # deploy.sh runs the tests first; these would run this test again.
-        with open(os.path.join(self.clone, "server", "test_xrninsta.py"), "w") as f:
+        with open(os.path.join(self.clone, "server", "test_xrnins.py"), "w") as f:
             f.write("import unittest\n\n\nclass Stand(unittest.TestCase):\n    def test_in(self):\n        pass\n")
         bin_ = os.path.join(self.folder, "bin")
         os.makedirs(bin_)
@@ -982,7 +982,7 @@ class DeployingToAPhone(DeployClone):
         started = os.path.join(self.home, "started")
         if os.path.exists(started):
             os.remove(started)
-        r = self.run_(["sh", os.path.join(self.service, "xrninsta", "run")], env=self.env, capture_output=True,
+        r = self.run_(["sh", os.path.join(self.service, "xrnins", "run")], env=self.env, capture_output=True,
                       text=True, timeout=30)
         with open(started) as f:
             return r.returncode, f.read().splitlines()
@@ -993,9 +993,9 @@ class DeployingToAPhone(DeployClone):
         # once a second.
         code, said, _ = self.deploy("phone")
         self.assertEqual(code, 0, said)
-        with open(os.path.join(self.service, "xrninsta", "run")) as f:
+        with open(os.path.join(self.service, "xrnins", "run")) as f:
             run = f.read()
-        program = f"{self.home}/xrninsta/xrninsta.py"
+        program = f"{self.home}/xrnins/xrnins.py"
         self.assertIn(f"{self.home}/.local/bin/sv-guard 5239 {program} || exit 1\nexec python {program} \\\n", run)
         self.assertEqual(self.run_script(0), (0, [f"sv-guard 5239 {program}", f"python {program}"]))
         self.assertEqual(self.run_script(1), (1, [f"sv-guard 5239 {program}"]))  # the port's taken: not started
@@ -1005,11 +1005,11 @@ class DeployingToAPhone(DeployClone):
         # once xrnwallet-sync is renamed xrnwal-sync.
         code, said, _ = self.deploy("phone")
         self.assertEqual(code, 0, said)
-        log_dir = f"{self.prefix}/var/log/sv/xrninsta"
-        with open(os.path.join(self.service, "xrninsta", "log", "run")) as f:
+        log_dir = f"{self.prefix}/var/log/sv/xrnins"
+        with open(os.path.join(self.service, "xrnins", "log", "run")) as f:
             self.assertEqual(f.read(), f'#!{self.prefix}/bin/sh\nmkdir -p "{log_dir}"\nexec svlogd -tt "{log_dir}"\n')
-        self.assertEqual(os.stat(os.path.join(self.service, "xrninsta", "log", "run")).st_mode & 0o777, 0o755)
-        self.assertEqual(sorted(os.listdir(self.service)), ["xrninsta"])  # no half-built copy left
+        self.assertEqual(os.stat(os.path.join(self.service, "xrnins", "log", "run")).st_mode & 0o777, 0o755)
+        self.assertEqual(sorted(os.listdir(self.service)), ["xrnins"])  # no half-built copy left
 
     def test_a_phone_without_sv_guard_gets_no_service(self):
         os.remove(os.path.join(self.home, ".local", "bin", "sv-guard"))
@@ -1020,7 +1020,7 @@ class DeployingToAPhone(DeployClone):
 
     def test_an_update_restarts_the_service_and_leaves_its_run_script_alone(self):
         self.assertEqual(self.deploy("phone")[0], 0)
-        run = os.path.join(self.service, "xrninsta", "run")
+        run = os.path.join(self.service, "xrnins", "run")
         with open(run, "a") as f:
             f.write("# kept\n")
         code, said, _ = self.deploy("phone")
@@ -1028,7 +1028,7 @@ class DeployingToAPhone(DeployClone):
         with open(run) as f:
             self.assertTrue(f.read().endswith("# kept\n"))
         with open(os.path.join(self.home, "calls")) as f:
-            self.assertIn("sv restart xrninsta", f.read().splitlines())
+            self.assertIn("sv restart xrnins", f.read().splitlines())
 
 
 def write_xlsx(path, sheets):
@@ -1101,7 +1101,7 @@ class Importing(Base):
 
 
 class Version(unittest.TestCase):
-    """xrninsta had no version until 1.0.0: one constant, said by the README and `--version`."""
+    """xrnins had no version until 1.0.0: one constant, said by the README and `--version`."""
 
     def test_it_is_dotted_numbers(self):
         self.assertRegex(x.VERSION, r"^[0-9]+\.[0-9]+\.[0-9]+$")
@@ -1115,7 +1115,7 @@ class Version(unittest.TestCase):
         with mock.patch("sys.stdout", out), self.assertRaises(SystemExit) as stop:
             x.main(["--version"])
         self.assertEqual(stop.exception.code, 0)
-        self.assertEqual(out.getvalue().strip(), f"xrninsta {x.VERSION}")
+        self.assertEqual(out.getvalue().strip(), f"xrnins {x.VERSION}")
 
 
 class Page(unittest.TestCase):
@@ -1124,7 +1124,7 @@ class Page(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import bcrypt
-        cls.folder = tempfile.mkdtemp(prefix="xrninsta-http-")
+        cls.folder = tempfile.mkdtemp(prefix="xrnins-http-")
         users = os.path.join(cls.folder, "users")
         with open(users, "w") as f:
             for name in ("owner", "guest"):
@@ -1132,7 +1132,7 @@ class Page(unittest.TestCase):
         web = os.path.join(cls.folder, "web")
         os.makedirs(web)
         with open(os.path.join(web, "index.html"), "w") as f:
-            f.write("<!doctype html><title>xrninsta</title>")
+            f.write("<!doctype html><title>xrnins</title>")
         cls.store = x.Store(os.path.join(cls.folder, "data"))
         x.Handler.app = {"store": cls.store, "login": x.Login(users), "poller": None, "web": web}
         x.FAIL_DELAY_S = 0
@@ -1169,7 +1169,7 @@ class Page(unittest.TestCase):
     def test_only_the_owner_signs_in(self):
         self.assertEqual(self.call("GET", "/api/data", user=None)[0], 401)
         self.assertEqual(self.call("GET", "/api/data", user="guest")[0], 403)
-        status, doc = self.call("GET", "/xrninsta/api/data")
+        status, doc = self.call("GET", "/xrnins/api/data")
         self.assertEqual(status, 200)
         self.assertEqual(doc["genres"], x.GENRES)
         self.assertEqual(self.call("GET", "/health", user=None), (200, "ok"))
@@ -1196,7 +1196,7 @@ class Page(unittest.TestCase):
         r = c.getresponse()
         self.assertEqual(r.read(), b"ok")  # deploy.sh and the hub's monitor wait for exactly this
         c.close()
-        self.assertEqual(r.getheader("Server").strip(), f"xrninsta/{x.VERSION}")
+        self.assertEqual(r.getheader("Server").strip(), f"xrnins/{x.VERSION}")
 
     def test_add_edit_and_delete_a_song(self):
         self.store.add_song("Existing", "VSTRA", "VPOP", 7)
@@ -1402,12 +1402,12 @@ class Page(unittest.TestCase):
 
     def test_the_cookie_signs_the_page_in(self):
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
-        c.request("POST", "/xrninsta/session", headers={"Authorization": "Basic " + base64.b64encode(b"owner:pw").decode()})
+        c.request("POST", "/xrnins/session", headers={"Authorization": "Basic " + base64.b64encode(b"owner:pw").decode()})
         r = c.getresponse()
         r.read()
         cookie = r.getheader("Set-Cookie").split(";")[0]
         self.assertIn("Path=/", r.getheader("Set-Cookie"))
-        c.request("GET", "/api/data", headers={"Cookie": cookie, "X-Xrn-Client": "xrninsta"})
+        c.request("GET", "/api/data", headers={"Cookie": cookie, "X-Xrn-Client": "xrnins"})
         r = c.getresponse()
         r.read()
         self.assertEqual(r.status, 200)
@@ -1426,7 +1426,7 @@ class Page(unittest.TestCase):
         return f"{body}.{login.mac(body, login.password_tag(user))}"
 
     def as_page(self, cookie):
-        return {"Cookie": f"{x.SESSION_COOKIE}={cookie}", "X-Xrn-Client": "xrninsta"}
+        return {"Cookie": f"{x.SESSION_COOKIE}={cookie}", "X-Xrn-Client": "xrnins"}
 
     def shared_list(self):
         """signed-out.json beside the users file: what every server that takes the cookie reads."""
@@ -1464,7 +1464,7 @@ class Page(unittest.TestCase):
         # a stolen one) went on signing in, here and on the hub, habits and blocks pages.
         expires = int(time.time()) + 8100
         mine, other = self.a_cookie(expires), self.a_cookie(expires + 1)
-        self.assertEqual(self.call("DELETE", "/xrninsta/session", user=None, headers=self.as_page(mine))[0], 200)
+        self.assertEqual(self.call("DELETE", "/xrnins/session", user=None, headers=self.as_page(mine))[0], 200)
         self.assertEqual(self.call("GET", "/api/data", user=None, headers=self.as_page(mine))[0], 401)
         self.assertEqual(self.call("GET", "/api/data", user=None, headers=self.as_page(other))[0], 200)
         self.assertEqual(self.read_list()[self.hash_of(mine)], expires)
@@ -1516,8 +1516,8 @@ class Page(unittest.TestCase):
         go = os.path.join(self.folder, "go")
         script = ("import os, sys, time\n"
                   "sys.path.insert(0, sys.argv[1])\n"
-                  "import xrninsta\n"
-                  "out = xrninsta.SignedOut(sys.argv[2])\n"
+                  "import xrnins\n"
+                  "out = xrnins.SignedOut(sys.argv[2])\n"
                   "while not os.path.exists(sys.argv[4]): time.sleep(0.001)\n"
                   "for i in range(30): out.add(f'{sys.argv[3]}-{i}.4000000000.x')\n")
         here_dir = os.path.dirname(os.path.abspath(x.__file__))
@@ -1559,8 +1559,8 @@ class Page(unittest.TestCase):
         self.assertEqual((doc["covers"]["send"]["state"], doc["covers"]["bot"]["state"]), ("missing", "starting"))
 
     def test_the_page_and_nothing_outside_web(self):
-        self.assertEqual(self.call("GET", "/xrninsta/", user=None)[0], 200)
-        for path in ("/../xrninsta.py", "/xrninsta.py", "/.hidden.html"):
+        self.assertEqual(self.call("GET", "/xrnins/", user=None)[0], 200)
+        for path in ("/../xrnins.py", "/xrnins.py", "/.hidden.html"):
             self.assertEqual(self.call("GET", path, user=None)[0], 404, path)
 
     def test_the_page_gets_its_font(self):
@@ -1569,7 +1569,7 @@ class Page(unittest.TestCase):
         with open(os.path.join(self.folder, "web", "MiSansLatinVF.woff2"), "wb") as f:
             f.write(font)
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
-        c.request("GET", "/xrninsta/MiSansLatinVF.woff2")
+        c.request("GET", "/xrnins/MiSansLatinVF.woff2")
         r = c.getresponse()
         self.assertEqual((r.status, r.getheader("Content-Type"), r.read()), (200, "font/woff2", font))
         c.close()
@@ -1587,7 +1587,7 @@ class Page(unittest.TestCase):
         os.replace(self.tokens_path() + ".test", self.tokens_path())
 
     @staticmethod
-    def a_token(services=("xrninsta",), user="owner"):
+    def a_token(services=("xrnins",), user="owner"):
         """(a device token, its entry in the file)."""
         token_id = os.urandom(4).hex()
         secret = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
@@ -1613,7 +1613,7 @@ class Page(unittest.TestCase):
     def test_a_device_token_signs_in_as_its_user(self):
         token, entry = self.a_token()
         self.write_tokens([entry])
-        status, body, _ = self.device_call(f"Bearer {token}", "198.18.7.1", path="/xrninsta/api/data")
+        status, body, _ = self.device_call(f"Bearer {token}", "198.18.7.1", path="/xrnins/api/data")
         self.assertEqual(200, status)
         self.assertEqual(self.device_call("Basic " + base64.b64encode(b"owner:pw").decode(), "198.18.7.1")[1], body, "owner's, as the password reads them")
 
@@ -1624,7 +1624,7 @@ class Page(unittest.TestCase):
         for _ in range(x.FAIL_LIMIT + 2):
             status, body, res = self.device_call(f"Bearer {token}", addr)
             self.assertEqual(403, status)
-            self.assertIn(b"xrninsta", body)
+            self.assertIn(b"xrnins", body)
             self.assertIsNone(res.getheader("WWW-Authenticate"))
         self.assertEqual(200, self.with_password(addr), "not locked out: it guessed nothing")
 
@@ -1693,7 +1693,7 @@ class Page(unittest.TestCase):
     def test_an_entry_not_as_it_should_be_signs_no_one_in(self):
         token, entry = self.a_token()
         for bad in (dict(entry, sha256="\u00e9" * 64), dict(entry, sha256=entry["sha256"].upper()),
-                    dict(entry, user="../owner"), dict(entry, user=["owner"]), dict(entry, services="xrninsta"),
+                    dict(entry, user="../owner"), dict(entry, user=["owner"]), dict(entry, services="xrnins"),
                     {k: v for k, v in entry.items() if k != "services"}):
             self.write_tokens([bad, "not an entry"])
             self.assertEqual(401, self.bearer(token, "198.18.7.9"), bad)
@@ -1711,7 +1711,7 @@ class Page(unittest.TestCase):
         token, entry = self.a_token()
         gone, revoked = self.a_token()
         self.write_tokens([entry, revoked])
-        seen = os.path.join(os.path.dirname(x.Handler.app["login"].users_path), "device-seen", "xrninsta.json")
+        seen = os.path.join(os.path.dirname(x.Handler.app["login"].users_path), "device-seen", "xrnins.json")
 
         def written():
             st = os.stat(seen)
