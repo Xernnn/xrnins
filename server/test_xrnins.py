@@ -1563,6 +1563,16 @@ class Page(unittest.TestCase):
         for path in ("/../xrnins.py", "/xrnins.py", "/.hidden.html"):
             self.assertEqual(self.call("GET", path, user=None)[0], 404, path)
 
+    def test_the_old_name_still_reaches_it(self):
+        # xrnins was xrninsta until 30 Nov 2026; /xrninsta stays published, to this port, until
+        # it is taken off by hand. Only the whole name is its path.
+        self.assertEqual(self.call("GET", "/xrninsta/health", user=None), (200, "ok"))
+        self.assertEqual(self.call("GET", "/xrninsta", user=None)[0], 200)
+        self.assertEqual(self.call("GET", "/xrninsta/api/data"), self.call("GET", "/xrnins/api/data"))
+        self.assertEqual(self.call("GET", "/xrninsta/api/data", user=None)[0], 401)
+        for path in ("/xrninstax/health", "/xrninsx/health", "/xrninsta/xrnins.py"):
+            self.assertEqual(self.call("GET", path, user=None)[0], 404, path)
+
     def test_the_page_gets_its_font(self):
         # MiSans comes with the page, as in every xrn app: served as a font, and let through the CSP.
         font = b"wOF2" + bytes(range(256))
@@ -1616,6 +1626,18 @@ class Page(unittest.TestCase):
         status, body, _ = self.device_call(f"Bearer {token}", "198.18.7.1", path="/xrnins/api/data")
         self.assertEqual(200, status)
         self.assertEqual(self.device_call("Basic " + base64.b64encode(b"owner:pw").decode(), "198.18.7.1")[1], body, "owner's, as the password reads them")
+
+    def test_a_token_made_for_the_old_name_still_signs_in(self):
+        # xrn-device made tokens for the service "xrninsta" until the rename on 30 Nov 2026.
+        old, entry = self.a_token(services=("xrninsta",))
+        both, both_entry = self.a_token(services=("xrnrule", "xrninsta", "xrnins"))
+        self.write_tokens([entry, both_entry])
+        self.assertEqual(200, self.bearer(old, "198.18.7.14"))
+        self.assertEqual(200, self.bearer(both, "198.18.7.14"))
+        seen = os.path.join(os.path.dirname(x.Handler.app["login"].users_path), "device-seen")
+        with open(os.path.join(seen, "xrnins.json"), encoding="utf-8") as f:
+            self.assertIn(entry["id"], json.load(f), "noted under the new name")
+        self.assertFalse(os.path.exists(os.path.join(seen, "xrninsta.json")))
 
     def test_a_token_for_other_services_is_refused_and_guessed_nothing(self):
         token, entry = self.a_token(services=("xrnrule", "xrnnote"))

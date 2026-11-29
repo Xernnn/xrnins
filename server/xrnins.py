@@ -122,6 +122,10 @@ CHAT_ID = re.compile(r"-?[0-9]{1,20}")
 # ---- the server ---------------------------------------------------------------------------------
 
 PREFIX = "/xrnins"
+# Its name until 30 Nov 2026. Funnel publishes /xrninsta beside /xrnins, to this port, until it is
+# taken off by hand (the README says how), and a device token xrn-device made for the service
+# "xrninsta" signs in here as one made for "xrnins" does. Both can go once nothing uses them.
+OLD_NAME = "xrninsta"
 MAX_BODY = 64 * 1024
 AUTH_CACHE_S = 600
 FAIL_DELAY_S = 2
@@ -1627,16 +1631,17 @@ class DeviceTokens:
     random bytes, which no guessing reaches, so no bcrypt is paid per request. The file is read
     again whenever it (or the users file) changes, so a revoked token is refused from its next
     request on. One that can't be read lets no token in; the password still works. A token signs
-    in as its user only while the users file lists them, and only to the services it names. When
-    each was last used here goes to device-seen/<service>.json beside it, at most every
-    DEVICE_SEEN_S, never on every request."""
+    in as its user only while the users file lists them, and only to the services it names (this
+    one, by its name or by a name it had before: [old_names]). When each was last used here goes to
+    device-seen/<service>.json beside it, at most every DEVICE_SEEN_S, never on every request."""
 
-    def __init__(self, users_path, service):
+    def __init__(self, users_path, service, old_names=()):
         folder = os.path.dirname(os.path.abspath(users_path))
         self.path = os.path.join(folder, "device-tokens.json")
         self.seen_path = os.path.join(folder, "device-seen", f"{service}.json")
         self.users_path = users_path
         self.service = service
+        self.names = {service, *old_names}  # a token naming any of them signs in here
         self.lock = threading.Lock()
         self.stamps = None  # the two files' (inode, mtime, size) [tokens] was read from
         self.tokens = {}  # id -> entry, of users the users file lists
@@ -1703,7 +1708,7 @@ class DeviceTokens:
                                     entry["sha256"] if entry else DEVICE_SPARE)
         if not (entry and right):
             return None, False
-        if self.service not in entry["services"]:
+        if not self.names & entry["services"]:
             return None, True
         self.note(token_id)
         return entry["user"], False
@@ -1742,7 +1747,7 @@ class Login:
         self.users_path = users_path
         self.session_key = load_session_key(os.path.join(os.path.dirname(users_path), "session.key"))
         self.signed_out = SignedOut(os.path.join(os.path.dirname(users_path), "signed-out.json"))
-        self.devices = DeviceTokens(users_path, "xrnins")
+        self.devices = DeviceTokens(users_path, "xrnins", old_names=(OLD_NAME,))
         self.cache = {}
         self.fail_lock = threading.Lock()
         self.fail_settled = threading.Condition(self.fail_lock)  # a login being checked has been settled
@@ -2100,8 +2105,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self):
         path = self.path.partition("?")[0]
-        if path == PREFIX or path.startswith(PREFIX + "/"):
-            path = path[len(PREFIX):] or "/"
+        for prefix in (PREFIX, "/" + OLD_NAME):
+            if path == prefix or path.startswith(prefix + "/"):
+                return path[len(prefix):] or "/"
         return path
 
     def send(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None, cache="no-store"):
