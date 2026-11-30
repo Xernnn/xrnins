@@ -8,13 +8,6 @@
 # What goes up is the working tree's server/xrnins.py and web/, so it refuses
 # uncommitted changes to them (--force sends them anyway) and says which branch
 # and commit it is. Any branch will do: a fix can go live before it's merged.
-#
-# The app was called xrninsta until 30 Nov 2026. On a server still running it under that name, the
-# first run moves it over: it stops the xrninsta service and removes it, renames ~/xrninsta to
-# ~/xrnins (songs, covers and all) and the songs file in it to data/xrnins.sqlite, moves
-# ~/.config/xrninsta (bot.json) to ~/.config/xrnins and the log to xrnins, and starts xrnins on
-# the same port. /xrninsta stays published beside /xrnins until it is taken off by hand. Later runs
-# find nothing to move.
 set -eu
 
 FORCE=
@@ -53,102 +46,16 @@ report() {
     fi
 }
 
-# Nothing here reads bot.json: it moves with its folder, so the bots' tokens are never printed.
-echo "Looking for the old xrninsta on $HOST..."
-if ! moved=$(ssh "$HOST" '
-    set -e
-    S=$PREFIX/var/service
-    export SVDIR=$S
-    OLD=$HOME/xrninsta
-    NEW=$HOME/xrnins
-    OLD_CONF=$HOME/.config/xrninsta
-    NEW_CONF=$HOME/.config/xrnins
-    GUARD=$HOME/.local/bin/sv-guard
-    LOGS=$PREFIX/var/log/sv
-    # Where the songs are now, and are about to be.
-    if [ -d "$OLD" ]; then DATA=$OLD/data; else DATA=$NEW/data; fi
-    # The run script calls it before it starts the program, and without it would fail, and be
-    # started again, every second.
-    if [ ! -x "$GUARD" ]; then
+echo "Checking $HOST..."
+# The run script calls it before it starts the program, and without it would fail, and be started
+# again, every second.
+ssh "$HOST" '
+    if [ ! -x "$HOME/.local/bin/sv-guard" ]; then
         echo "No ~/.local/bin/sv-guard here, which the run script calls first, so nothing was changed." >&2
         echo "Run phone/install-sv-guard from the home-server repo, then deploy again." >&2
         exit 1
     fi
-    if [ -d "$OLD" ] && [ -e "$NEW" ]; then
-        echo "Both $OLD and $NEW are here, so nothing was changed. Keep the one whose data/ holds the" >&2
-        echo "songs, move the other out of the way, and run this again." >&2
-        exit 1
-    fi
-    if [ -d "$OLD_CONF" ] && [ -e "$NEW_CONF" ]; then
-        echo "Both $OLD_CONF and $NEW_CONF are here, so nothing was changed. Keep the one whose" >&2
-        echo "bot.json holds the bots, move the other out of the way, and run this again." >&2
-        exit 1
-    fi
-    if [ -e "$DATA/xrninsta.sqlite" ] && [ -e "$DATA/xrnins.sqlite" ]; then
-        echo "Both xrninsta.sqlite and xrnins.sqlite are in $DATA, so nothing was changed. Keep the one" >&2
-        echo "that holds the songs, with its -wal file, move the other out of the way, and run this again." >&2
-        exit 1
-    fi
-    # Stopped first, so nothing writes while the songs move. Then under a dot name, which runsvdir
-    # lets go of, and told to exit, so no runsv starts it again.
-    if [ -d "$S/xrninsta" ]; then
-        sv -v -w 15 down xrninsta >/dev/null 2>&1 || true
-        mv "$S/xrninsta" "$S/.xrninsta.old"
-    fi
-    if [ -d "$S/.xrninsta.old" ]; then
-        sv exit "$S/.xrninsta.old" >/dev/null 2>&1 || true
-        waited=0
-        while sv status "$S/.xrninsta.old" >/dev/null 2>&1; do
-            waited=$((waited + 1))
-            if [ "$waited" -ge 20 ]; then
-                echo "The old xrninsta service did not stop within 20 s, so its songs were not moved." >&2
-                echo "Its program is down. Run this again; if it says so again, reboot the phone (adb reboot) first." >&2
-                exit 1
-            fi
-            sleep 1
-        done
-        rm -rf "$S/.xrninsta.old"
-        echo "stopped the xrninsta service and removed it"
-        # Its svlogd has gone with its runsv, so the log can move: the new service writes on in it.
-        if [ -d "$LOGS/xrninsta" ] && [ ! -e "$LOGS/xrnins" ]; then
-            mv "$LOGS/xrninsta" "$LOGS/xrnins"
-            echo "moved its log to $LOGS/xrnins"
-        fi
-    fi
-    if [ -d "$OLD" ]; then
-        # A copy of the old program left running after its supervisor died would hold the port, and
-        # write into the folder about to move. sv-guard stops it, then checks the port is free.
-        if ! "$GUARD" '"$PORT"' "$OLD/xrninsta.py" >&2; then
-            echo "Port '"$PORT"' is still taken, so the songs were not moved and neither bot runs now." >&2
-            echo "Find what holds it (the homeserver report, or ps -eo pid,ppid,args on the phone), stop it, and run this again." >&2
-            exit 1
-        fi
-        # One rename, so the songs and covers are always in exactly one of the two places.
-        mv "$OLD" "$NEW"
-        rm -rf "$NEW/xrninsta.py" "$NEW/__pycache__"
-        echo "moved $OLD to $NEW, songs, covers and all"
-    fi
-    # The songs file takes the new name. SQLite keeps the latest writes in its -wal file (on 15 Nov
-    # every song was there), so -wal and -shm go first and the file itself last: a run stopped
-    # half way is finished by the next, and the file never goes on without its -wal.
-    if [ -e "$NEW/data/xrninsta.sqlite" ]; then
-        for end in -wal -shm; do
-            if [ -e "$NEW/data/xrninsta.sqlite$end" ]; then
-                mv "$NEW/data/xrninsta.sqlite$end" "$NEW/data/xrnins.sqlite$end"
-            fi
-        done
-        mv "$NEW/data/xrninsta.sqlite" "$NEW/data/xrnins.sqlite"
-        echo "renamed the songs file to $NEW/data/xrnins.sqlite"
-    fi
-    if [ -d "$OLD_CONF" ]; then
-        mv "$OLD_CONF" "$NEW_CONF"
-        echo "moved $OLD_CONF to $NEW_CONF, bot.json and all"
-    fi
-'); then
-    report "$moved"
-    exit 1
-fi
-if [ -n "$moved" ]; then report "$moved"; else echo "  not there, so nothing to move"; fi
+'
 
 echo "Copying it to $HOST..."
 # The program and its page go together, never one without the other.
@@ -208,28 +115,21 @@ until [ "$(ssh "$HOST" "curl -s -m 3 http://127.0.0.1:$PORT/health" || true)" = 
     fi
     sleep 2
 done
-# Under both names, as Funnel's two paths reach it. A copy of the old program still on the port
-# would answer /health and /xrninsta/health, but not /xrnins/health.
-for path in /xrnins /xrninsta; do
-    if [ "$(ssh "$HOST" "curl -s -m 3 http://127.0.0.1:$PORT$path/health" || true)" != ok ]; then
-        echo "It answers /health but not $path/health, so it isn't this program. Its log:" >&2
-        ssh "$HOST" 'tail -20 $PREFIX/var/log/sv/xrnins/current' >&2 || true
-        exit 1
-    fi
-done
-report "it answers on 127.0.0.1:$PORT/health, /xrnins/health and /xrninsta/health"
+# Under its own path too: another program on the port, which sv-guard leaves alone, could answer
+# /health, but not /xrnins/health.
+if [ "$(ssh "$HOST" "curl -s -m 3 http://127.0.0.1:$PORT/xrnins/health" || true)" != ok ]; then
+    echo "It answers /health but not /xrnins/health, so it isn't this program. Its log:" >&2
+    ssh "$HOST" 'tail -20 $PREFIX/var/log/sv/xrnins/current' >&2 || true
+    exit 1
+fi
+report "it answers on 127.0.0.1:$PORT/health and /xrnins/health"
 
 # `funnel`, never `serve`: serve rewrites the port as tailnet-only and takes the calendar offline.
-# /xrninsta is set again only while it is there, so a run after it was taken off doesn't bring it back.
 echo "Publishing /xrnins..."
 report "$(ssh "$HOST" '
     set -e
     tailscale funnel --bg --set-path /xrnins http://127.0.0.1:'"$PORT"' >/dev/null
     echo "published /xrnins, to port '"$PORT"'"
-    if tailscale funnel status --json 2>/dev/null | grep -q "\"/xrninsta\""; then
-        tailscale funnel --bg --set-path /xrninsta http://127.0.0.1:'"$PORT"' >/dev/null
-        echo "kept /xrninsta on the same port, for whatever still uses it"
-    fi
 ')"
 ssh "$HOST" 'tailscale funnel status'
 

@@ -107,7 +107,7 @@ Dashboard's artists, the Note column folds under the title, and the rows to add 
 button.*
 
 It's at `/xrnins` on the home server's public address, for the server's owner only, signed in
-with the sync password. `/xrninsta`, its old name, leads to the same page until it is taken off.
+with the sync password.
 
 ## The daily cover
 
@@ -165,7 +165,7 @@ made-up cover.*
   xrndev_…`): one login per device, for the services it uses, kept as a SHA-256 in
   `device-tokens.json` beside the users file and revoked on its own. Only the owner's let in, and
   none can be traded for the cookie. A wrong one counts as a wrong password. One made for the
-  service `xrnins` signs in, and so does one made for `xrninsta`, its name until 30 Nov 2026.
+  service `xrnins` signs in.
 - Ten wrong passwords from one address within 15 minutes lock that address out (429) for the rest
   of the window, and a right one clears only its own name's mistakes.
 - Writes from another site's page are refused. Bodies over 64 KB, text past the field limits
@@ -190,7 +190,7 @@ The API, for completeness (all JSON):
 It runs on the home server as the runit service `xrnins`, on port 5239, published at
 `/xrnins` through Tailscale Funnel. Version 1.0.0: `VERSION` in `server/xrnins.py`, which
 `xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
-until 30 November 2026 (Funnel keeps `/xrninsta` beside `/xrnins` for now). Its files:
+until 30 November 2026. Its files:
 
 - `~/xrnins/xrnins.py` and `~/xrnins/web/`: what `deploy.sh` copies up.
 - `~/xrnins/data/xrnins.sqlite`: the songs, the holds, and each bot's place and state.
@@ -210,13 +210,12 @@ until 30 November 2026 (Funnel keeps `/xrninsta` beside `/xrnins` for now). Its 
 tests first, refuses uncommitted changes to `server/xrnins.py` or `web/` (`--force` sends them
 anyway), says which branch and commit it sends, copies the program and its page together, installs
 `tzdata`, makes the service the first time and restarts it after, waits for `/health`, checks
-`/xrnins/health` and `/xrninsta/health` too (a copy of the old program on the port wouldn't answer
-the first), publishes `/xrnins`, and ends with `check` for each bot. It leaves the songs, the
-covers and `bot.json` alone. The service's run script calls `~/.local/bin/sv-guard 5239
-~/xrnins/xrnins.py` just before it starts the program, as every other service's does, so a copy
-left running by a dead supervisor is stopped instead of holding the port. The guard comes from the
-home-server repo (`phone/install-sv-guard`); without it on the phone, `deploy.sh` changes nothing
-and says so. At the end it lists what it did.
+`/xrnins/health` too (another program on the port wouldn't answer it), publishes `/xrnins`, and
+ends with `check` for each bot. It leaves the songs, the covers and `bot.json` alone. The service's
+run script calls `~/.local/bin/sv-guard 5239 ~/xrnins/xrnins.py` just before it starts the program,
+as every other service's does, so a copy left running by a dead supervisor is stopped instead of
+holding the port. The guard comes from the home-server repo (`phone/install-sv-guard`); without it
+on the phone, `deploy.sh` changes nothing and says so. At the end it lists what it did.
 
 The commands, all on the server:
 
@@ -229,33 +228,6 @@ python ~/xrnins/xrnins.py import <export.xlsx> --data ~/xrnins/data [--replace]
 python ~/xrnins/xrnins.py covers <zip or folder> --data ~/xrnins/data
 python ~/xrnins/xrnins.py covers-bot --config ~/.config/xrnins/bot.json      # asks for the cover bot's token and chat
 ```
-
-### Moving over from xrninsta
-
-On a server still running the app under its old name, the first `deploy.sh` moves it, once:
-
-1. It stops the runit service `xrninsta` and removes it, and has sv-guard stop any copy of the old
-   program still holding port 5239.
-2. It renames `~/xrninsta` to `~/xrnins` in one move, songs and covers and all, then the songs file
-   in it, `data/xrninsta.sqlite`, to `data/xrnins.sqlite` (its `-wal` and `-shm` files first: the
-   latest songs sit in `-wal`).
-3. It moves `~/.config/xrninsta` to `~/.config/xrnins`, `bot.json` and all, without reading it, and
-   the log to `$PREFIX/var/log/sv/xrnins`.
-4. It installs the service `xrnins` on the same port, waits for it to answer, publishes `/xrnins`,
-   and publishes `/xrninsta` again to the same port, while it is there.
-
-It changes nothing if both names are there (two folders, two config folders or two songs files),
-and says which to keep. A port still taken leaves the songs where they were; the same command
-carries on from there. Later runs find nothing to move, and once `/xrninsta` is taken off they
-don't put it back. To take it off, once nothing uses it, on the server:
-
-```sh
-tailscale funnel --set-path /xrninsta off
-```
-
-`funnel`, never `serve`, which would take the calendar off the public address. The Telegram bots
-keep their names and usernames: those are Telegram's, set through BotFather, and the tokens in
-`bot.json` don't change.
 
 ## Moving over from the scripts
 
@@ -349,9 +321,9 @@ cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (134 tests) drive both bots against a fake Telegram, import a made-up sheet, add made-up
-covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and as
-xrninsta left it; the second (13) check the page's own arithmetic (`web/model.js`: the Dashboard's
+The first (124 tests) drive both bots against a fake Telegram, import a made-up sheet, add made-up
+covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and as an
+earlier run left it; the second (13) check the page's own arithmetic (`web/model.js`: the Dashboard's
 groups and counts, the Songs tab's find and order, the double click, the error labels and the bot's
 banner). Every song in them is made up; never add real ones, an export of the sheet, or a real
 cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
