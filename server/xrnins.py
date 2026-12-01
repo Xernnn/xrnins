@@ -1591,7 +1591,7 @@ def http_json(method, url, form=None, body=None, headers=None, timeout=30):
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:  # HTTPException: an answer cut short, for one
         return 0, {"error": {"message": f"{type(e).__name__}: {e}"}}
     try:
         doc = json.loads(raw) if raw else {}

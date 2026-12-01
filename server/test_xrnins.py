@@ -65,6 +65,20 @@ class FakeTelegram:
         return [p["text"] for m, p in self.calls if m == "answerCallbackQuery"]
 
 
+class CutShort:
+    """What urlopen gives back when the connection drops part way through the answer."""
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        raise http.client.IncompleteRead(b'{"ok": tr', 90)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp(prefix="xrnins-")
@@ -237,15 +251,6 @@ class TelegramAnswers(unittest.TestCase):
         # A connection dropped part way through Telegram's answer raised http.client's
         # IncompleteRead, which isn't an OSError, so nothing caught it: a reply to a song ended as
         # "❌ CRASH LOG" in the chat, and a poll as the bot's "error" state.
-        class CutShort:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                raise http.client.IncompleteRead(b'{"ok": tr', 90)
         with mock.patch.object(x.urllib.request, "urlopen", return_value=CutShort()), mock.patch.object(x, "log") as logged:
             self.assertIsNone(x.Telegram("123:abc").call("sendMessage", {"chat_id": 1, "text": "hi"}))
         self.assertEqual([c.args[0] for c in logged.call_args_list],
@@ -1672,6 +1677,25 @@ class FakeGoogle:
         if not queue:
             raise AssertionError(f"nothing queued for {method} {base}")
         return queue.pop(0)
+
+
+class GoogleAnswers(unittest.TestCase):
+    def test_an_answer_cut_short_is_no_answer(self):
+        # As with Telegram's: IncompleteRead isn't an OSError, so it went past http_json, and the
+        # keeper's pass ended as "error", with a banner on the page, not "unreachable".
+        folder = tempfile.mkdtemp(prefix="xrnins-yt-")
+        self.addCleanup(shutil.rmtree, folder)
+        store = x.Store(folder)
+        self.addCleanup(store.db.close)
+        store.add_song("Song 1", "Alex Example", "VPOP", 1)
+        keeper = x.Playlist(store, x.YouTubeApi("id", "secret", "refresh"), PLAYLIST, zone=datetime.timezone.utc)
+        keeper.pause = lambda s: None
+        with mock.patch.object(x.urllib.request, "urlopen", return_value=CutShort()), mock.patch.object(x, "log"):
+            status, doc = x.http_json("POST", x.YT_TOKEN_URL, form={"grant_type": "refresh_token"})
+            self.assertEqual(keeper.once(), x.YT_RETRY_S)
+        self.assertEqual(status, 0)
+        self.assertEqual(doc["error"]["message"], "IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)")
+        self.assertEqual(keeper.status["state"], "unreachable")
 
 
 class YouTubeSigningIn(unittest.TestCase):
