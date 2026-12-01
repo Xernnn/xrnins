@@ -1500,6 +1500,10 @@ YT_BUDGET = 9000  # of the 10,000 units a day, leaving room for youtube-login an
 YT_ZONE = "America/Los_Angeles"  # the quota starts again at midnight Pacific time
 YT_CHECK_S = 6 * 3600  # with nothing to do, the playlist is read again this often, for changes made on YouTube
 YT_RETRY_S = 900  # after YouTube couldn't be reached or failed
+YT_BUSY_S = 300  # after YouTube stayed busy through every try of one call
+YT_TRIES = 3  # a call YouTube says to try again (409 "The operation was aborted", a 5xx on a read) gets this many
+YT_PAUSE_S = 5  # before the second try, twice this before the third
+YT_WRITE_GAP_S = 1.0  # at least this long between two changes to the playlist: changes close together get the 409
 YT_RESULTS = 10  # a search's results to choose from; one search costs the same for 1 or 50
 YT_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 YT_LIST_ID = re.compile(r"[A-Za-z0-9_-]{10,64}")
@@ -1596,6 +1600,13 @@ class YouTubeError(Exception):
         self.status, self.reason, self.message = status, reason, message
 
     @property
+    def busy(self):
+        """YouTube said to try again: a 409 (the playlist was being changed already, and this change
+        was dropped, not made), or a server error or no answer. Only the 409 is safe to repeat for
+        a change: after a 5xx the change may have been made."""
+        return self.status == 409 or self.status == 0 or self.status >= 500
+
+    @property
     def quota(self):
         return self.reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded")
 
@@ -1664,6 +1675,8 @@ class Playlist:
         self.items = None  # [{"id", "video"}] in the playlist's order, as last read and since changed
         self.read_at = 0.0
         self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
+        self.pause = time.sleep
+        self.last_write = 0.0  # time.monotonic() of the last change sent
         self.status = {"state": "starting", "since": now_ms(), "error": "", "playlist": playlist, "inList": 0, "songs": 0}
 
     def note(self, state, error=""):
@@ -1694,14 +1707,24 @@ class Playlist:
         return max(60, int((midnight - now).total_seconds()) + 300)
 
     def call(self, kind, method, path, params=None, body=None):
-        self.spend(kind)
-        try:
-            return self.api.request(method, path, params, body)
-        except YouTubeError as e:
-            if e.quota:
-                self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": self.budget}))
-                raise OutOfQuota() from e
-            raise
+        """YouTube's answer, with today's units counted. Changes are sent a second apart, and a call
+        YouTube says to try again is tried again after a few seconds (a change only after a 409,
+        which means it wasn't made)."""
+        for attempt in range(1, YT_TRIES + 1):
+            self.spend(kind)
+            if method != "GET":
+                self.pause(max(0.0, self.last_write + YT_WRITE_GAP_S - time.monotonic()))
+                self.last_write = time.monotonic()
+            try:
+                return self.api.request(method, path, params, body)
+            except YouTubeError as e:
+                if e.quota:
+                    self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": self.budget}))
+                    raise OutOfQuota() from e
+                again = e.busy and (method == "GET" or e.status == 409)
+                if not again or attempt == YT_TRIES:
+                    raise
+                self.pause(YT_PAUSE_S * attempt)
 
     # ---- what YouTube has --------------------------------------------------------------------------
 
@@ -1888,7 +1911,13 @@ class Playlist:
             if e.reason == "playlistNotFound":
                 self.note("noplaylist", "the playlist is gone; run youtube-login again to choose or make one")
                 return 3600
-            self.note("unreachable" if e.reason == "unreachable" else "error", str(e))
+            if e.reason == "unreachable":
+                self.note("unreachable", str(e))
+                return YT_RETRY_S
+            if e.busy:  # still busy after its tries: the pass picks up where it stopped, in a few minutes
+                self.note("busy", str(e))
+                return YT_BUSY_S
+            self.note("error", str(e))
             return YT_RETRY_S
         self.count()
         self.note("ok")

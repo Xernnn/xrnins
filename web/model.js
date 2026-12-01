@@ -142,7 +142,7 @@ export function playlistCount(data) {
 }
 
 // What the banner says about the playlist, from /api/status, or null when it's working (or waiting for
-// the next day's quota, which is how a long list goes in).
+// the next day's quota, which is how a long list goes in, or for YouTube to stop being busy).
 const TUBE_WORDS = {
   signin: 'YouTube: signed out (run youtube-login)',
   noplaylist: 'YouTube: the playlist is gone (run youtube-login)',
