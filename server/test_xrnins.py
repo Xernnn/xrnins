@@ -8,10 +8,12 @@ import datetime
 import email.parser
 import email.policy
 import hashlib
+import html
 import http.client
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -310,6 +312,21 @@ class Searching(Base):
         with mock.patch.object(x, "now_ms", return_value=x.now_ms() + (x.SEARCH_KEEP_S + 5) * 1000):
             self.tap(turn)
         self.assertIn("đã hết hạn", self.tg.last_text())
+
+    def test_every_answer_fits_in_one_telegram_message(self):
+        # Telegram refuses a message over 4,096 characters, and the chat hears nothing. The OnHold
+        # list cut each note to 100; the search listed them whole, five a page, each up to 1,000.
+        for i in range(5):
+            self.store.add_hold(f"Paper Lanterns {i + 1}", "Alex Example", "n" * x.MAX_NOTE)
+        self.say("/search paper lanterns")
+        shown = html.unescape(re.sub(r"<[^>]+>", "", self.tg.last_text()))
+        self.assertIn("Paper Lanterns 1", shown)
+        self.assertLessEqual(len(shown), 4096)
+        # The longest search a message can hold, which finds nothing, said back whole.
+        self.say("/search " + "q" * (4096 - len("/search ")))
+        shown = html.unescape(re.sub(r"<[^>]+>", "", self.tg.last_text()))
+        self.assertIn("Không tìm thấy", shown)
+        self.assertLessEqual(len(shown), 4096)
 
 
 class Stats(Base):
