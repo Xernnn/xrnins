@@ -194,6 +194,7 @@ test('the playlist count and the banner', () => {
   assert.equal(playlistCount(data), 'Playlist 1/2');
   assert.equal(tubeLabel({ state: 'ok' }), null);
   assert.equal(tubeLabel({ state: 'quota' }), null);
+  assert.equal(tubeLabel({ state: 'busy', error: '409 SERVICE_UNAVAILABLE' }), null);
   assert.equal(tubeLabel(undefined), null);
   assert.equal(tubeLabel({ state: 'signin', error: 'x' }), 'YouTube: signed out (run youtube-login)');
   assert.equal(tubeLabel({ state: 'error', error: 'HTTP 500' }), 'YouTube error: HTTP 500');
