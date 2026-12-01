@@ -1739,6 +1739,10 @@ class Playlist:
                     raise OutOfQuota() from e
                 again = e.busy and (method == "GET" or e.status == 409)
                 if not again or attempt == YT_TRIES:
+                    if method in ("POST", "PUT") and e.maybe_made:
+                        # A video may have gone in or moved: the playlist is read again before the
+                        # next change, and a video that went in is then found, not put in twice.
+                        self.items = None
                     raise
                 self.pause(YT_PAUSE_S * attempt)
 
