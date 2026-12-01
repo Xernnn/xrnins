@@ -937,9 +937,13 @@ class Bot:
     # -- search --
 
     def search(self, chat, query, page, edit_msg=None):
+        """Five results a page, each hold's note cut to 100 as the OnHold list has it, and the search
+        said back cut to 100 too: whole, five notes of 1,000 passed Telegram's 4,096 characters, and
+        the chat heard nothing."""
         results = search_songs(query, self.store.songs(), self.store.holds())
+        asked = esc(truncate(query, 100))
         if not results:
-            text = f'🔍 Không tìm thấy bài nào khớp với "{esc(query)}".'
+            text = f'🔍 Không tìm thấy bài nào khớp với "{asked}".'
             if edit_msg:
                 self.edit(chat, edit_msg, text)
             else:
@@ -947,12 +951,12 @@ class Bot:
             return
         pages = math.ceil(len(results) / SEARCH_PER_PAGE)
         page = max(0, min(page, pages - 1))
-        msg = f"🔍 Kết quả: <b>{esc(query)}</b> (Trang {page + 1}/{pages})\n─────────────────\n"
+        msg = f"🔍 Kết quả: <b>{asked}</b> (Trang {page + 1}/{pages})\n─────────────────\n"
         for i, r in enumerate(results[page * SEARCH_PER_PAGE:(page + 1) * SEARCH_PER_PAGE]):
             n = page * SEARCH_PER_PAGE + i + 1
             if r["isHold"]:
                 msg += (f"{n}. 🔖 <b>[ON HOLD] {esc(r['title'])}</b>" + (f"\n   👤 {esc(r['artists'])}" if r["artists"] else "")
-                        + (f"\n   📝 {esc(r['note'])}" if r["note"] else "") + f"\n   🎯 Khớp {js_round(r['score'] * 100)}%\n\n")
+                        + (f"\n   📝 {esc(truncate(r['note'], 100))}" if r["note"] else "") + f"\n   🎯 Khớp {js_round(r['score'] * 100)}%\n\n")
             else:
                 msg += (f"{n}. <b>{esc(r['title'])}</b>\n   👤 {esc(r['artists'])}\n   📅 Day {r['day']} | {r['genre']}"
                         + ("" if r["score"] is None else f" | {js_round(r['score'] * 100)}%") + "\n\n")
