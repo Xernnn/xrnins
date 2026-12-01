@@ -66,6 +66,7 @@ import getpass
 import hashlib
 import hmac
 import html
+import http.client
 import ipaddress
 import json
 import math
@@ -504,8 +505,13 @@ class Telegram:
                 answer = json.loads(e.read())
             except ValueError:
                 answer = {"ok": False, "error_code": e.code, "description": str(e)}
-        except (OSError, ValueError) as e:
-            log(f"telegram {method}: {type(e).__name__}: {e}")
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            # HTTPException: an answer cut short (IncompleteRead), which isn't an OSError, or a token
+            # http.client won't put in a URL (InvalidURL), whose refusal says the URL, token and all.
+            said = f"{type(e).__name__}: {e}"
+            for shown in {self.token, repr(self.token)[1:-1]} - {""}:
+                said = said.replace(shown, "<token>")
+            log(f"telegram {method}: {said}")
             return None
         if not isinstance(answer, dict):
             answer = {"ok": False, "description": "not a JSON object"}

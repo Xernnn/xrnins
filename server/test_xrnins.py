@@ -233,6 +233,41 @@ class TelegramAnswers(unittest.TestCase):
         # The poller notes it once per change; logging every 30 s retry would bury everything else.
         self.assertEqual(self.refusal("getUpdates")[1], [])
 
+    def test_an_answer_cut_short_is_no_answer(self):
+        # A connection dropped part way through Telegram's answer raised http.client's
+        # IncompleteRead, which isn't an OSError, so nothing caught it: a reply to a song ended as
+        # "❌ CRASH LOG" in the chat, and a poll as the bot's "error" state.
+        class CutShort:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                raise http.client.IncompleteRead(b'{"ok": tr', 90)
+        with mock.patch.object(x.urllib.request, "urlopen", return_value=CutShort()), mock.patch.object(x, "log") as logged:
+            self.assertIsNone(x.Telegram("123:abc").call("sendMessage", {"chat_id": 1, "text": "hi"}))
+        self.assertEqual([c.args[0] for c in logged.call_args_list],
+                         ["telegram sendMessage: IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)"])
+
+    def test_the_token_never_reaches_the_log_or_the_status(self):
+        # http.client refuses a URL with a space in it and says the URL in its refusal, token and
+        # all; the poller wrote that to the log and to /api/status, which the page shows.
+        folder = tempfile.mkdtemp(prefix="xrnins-")
+        self.addCleanup(shutil.rmtree, folder)
+        store = x.Store(folder)
+        self.addCleanup(store.db.close)
+        tg = x.Telegram("123:abc def")
+        tg.base = "http://127.0.0.1:9"  # never reached: the URL is refused before anything connects
+        with mock.patch.object(x, "log") as logged:
+            poller = x.Poller(store, x.Bot(store, tg, CHAT))
+            self.assertEqual(poller.once(), 15)
+        said = json.dumps([c.args[0] for c in logged.call_args_list] + [poller.status])
+        self.assertIn("InvalidURL", said)
+        self.assertNotIn("abc def", said)
+        self.assertEqual(poller.status["state"], "unreachable")
+
 
 class Holding(Base):
     def test_hold_then_add_it_and_clear_only_the_closest_hold(self):
