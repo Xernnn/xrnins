@@ -1,14 +1,16 @@
 // xrnins's page: the sheet's Dashboard, its Songs and its OnHold, on the home server.
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
-import { botLabel, dashboard, failLabel, holdList, secondClick, songList } from './model.js';
+import {
+  botLabel, dashboard, failLabel, holdList, playlistCount, secondClick, songList, tubeChange, tubeLabel, tubeMark, watchLink,
+} from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
 const CLIENT = { 'X-Xrn-Client': 'xrnins' };
 // A mouse and keyboard: put the cursor in a row that opens. On a phone that would pop the keyboard.
 const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 
-let data = null; // {genres, colors, nextDay, songs, holds}
+let data = null; // {genres, colors, nextDay, songs, holds, playlist, youtube}
 let open = null; // the record being edited: "song:<id>", "hold:<id>" or "promote:<id>"
 let lastClick = null; // the row clicked last, { key, at }, so a second click on it opens it
 
@@ -173,13 +175,20 @@ async function load() {
   day.placeholder = String(data.nextDay);
   const valid = data.songs.filter((s) => data.genres.includes(s.genre)).length;
   $('#counts').textContent = `${valid} songs · ${data.holds.length} on hold`;
+  const playlist = $('#playlist');
+  playlist.hidden = !data.playlist;
+  $('table.songs').classList.toggle('has-yt', Boolean(data.playlist));
+  if (data.playlist) {
+    playlist.href = `https://www.youtube.com/playlist?list=${encodeURIComponent(data.playlist)}`;
+    playlist.textContent = playlistCount(data);
+  }
   render();
   api('api/status').then(showBot).catch(() => {});
 }
 
 function showBot(status) {
   const banner = $('#bot');
-  const words = botLabel(status);
+  const words = [botLabel(status), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
   banner.hidden = !words;
   if (words) banner.textContent = words;
 }
@@ -266,7 +275,44 @@ function songRow(s) {
     el('td', { text: s.artists }),
     el('td', { class: 'num', text: String(s.day) }),
     tint(el('td', { class: 'genre', text: s.genre || '?' }), s.genre),
-    el('td', { class: 'act' }, el('button', { type: 'button', class: 'link', text: 'Fix', 'aria-label': `Fix "${s.title}"`, onclick: () => edit(key) })));
+    el('td', { class: 'act' }, data.playlist ? tubeLink(s) : null,
+      el('button', { type: 'button', class: 'link', text: 'Fix', 'aria-label': `Fix "${s.title}"`, onclick: () => edit(key) })));
+}
+
+// The song's mark for its video: a link to it once there is one.
+function tubeLink(s) {
+  const tube = data.youtube[s.id];
+  const mark = tubeMark(tube);
+  if (!mark) return el('span', { class: 'yt' });
+  const props = { class: `yt ${mark.state}`, title: mark.label, 'aria-label': `${s.title}: ${mark.label}`, text: mark.mark };
+  if (!tube.video || tube.skip) return el('span', props);
+  return el('a', { ...props, href: watchLink(tube.video), target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() });
+}
+
+// The form's YouTube row: the video's link (a pasted one replaces it, an emptied one searches again)
+// and whether the song is left out of the playlist.
+function tubeRow(s) {
+  const tube = data.youtube[s.id];
+  const mark = tubeMark(tube);
+  return el('div', { class: 'tube' },
+    field('YouTube', el('input', { name: 'video', type: 'url', value: tube && tube.video ? watchLink(tube.video) : '', placeholder: 'Link', maxlength: 500 })),
+    el('label', { class: 'check' }, el('input', { name: 'skip', type: 'checkbox', checked: Boolean(tube && tube.skip) }), el('span', { text: 'Not in playlist' })),
+    tube && tube.video && !tube.skip
+      ? el('a', { class: `yt ${mark.state}`, href: watchLink(tube.video), target: '_blank', rel: 'noopener noreferrer', text: `${mark.mark} ${mark.label}` })
+      : null);
+}
+
+// Saves the form's YouTube row, if it changed; false when that failed and the form should stay open.
+async function saveVideo(s, f) {
+  const body = tubeChange(data.youtube[s.id], f.video.value, f.skip.checked);
+  if (!body) return true;
+  try {
+    await api(`api/youtube/${s.id}`, { method: 'POST', body });
+    return true;
+  } catch (err) {
+    if (!(err instanceof Stop)) alert(err.message);
+    return false;
+  }
 }
 
 function songForm(s) {
@@ -278,15 +324,17 @@ function songForm(s) {
     field('Artist(s)', el('input', { name: 'artists', value: s.artists, required: true, maxlength: 300 })),
     field('Day No', el('input', { name: 'day', type: 'number', step: 1, value: s.day, required: true, inputmode: 'numeric' }), 'half'),
     field('Genre', genre, 'half'),
+    data.playlist ? tubeRow(s) : null,
     el('div', { class: 'actions' },
       el('button', { class: 'primary small', text: 'Save' }),
       el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: () => closeEditor() }),
       data.genres.includes(s.genre) ? null : el('span', { class: 'error', text: `Unknown genre "${s.genre}"` }),
       el('span', { class: 'spacer' }),
       el('button', { type: 'button', class: 'danger small', text: 'Delete', onclick: () => remove('songs', s, `Delete "${s.title}"?`) })));
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.currentTarget;
+    if (data.playlist && !(await saveVideo(s, f))) return;
     change('songs', s, { title: f.title.value, artists: f.artists.value, day: Number(f.day.value), genre: f.genre.value });
   });
   return el('tr', { class: 'editing' }, el('td', { colspan: 5 }, form));
