@@ -1617,6 +1617,11 @@ class YouTubeError(Exception):
         return self.status == 409 or self.status == 0 or self.status >= 500
 
     @property
+    def maybe_made(self):
+        """Whether a change YouTube answered so may have been made all the same: a 5xx, or no answer."""
+        return self.busy and self.status != 409
+
+    @property
     def quota(self):
         return self.reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded")
 
@@ -1683,6 +1688,7 @@ class Playlist:
         self.budget = budget
         self.zone = zone or load_zone(YT_ZONE) or datetime.timezone(datetime.timedelta(hours=-8))
         self.items = None  # [{"id", "video"}] in the playlist's order, as last read and since changed
+        self.unsure = set()  # items whose removal YouTube may have made, though it answered a 5xx or nothing
         self.read_at = 0.0
         self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
         self.pause = time.sleep
@@ -1753,12 +1759,16 @@ class Playlist:
                 break
         self.items = items
         self.read_at = time.monotonic()
-        # A song whose video is no longer there was taken out on YouTube: it stays out.
+        # A song whose video is no longer there was taken out on YouTube: it stays out. Unless the
+        # keeper was taking it out itself, and YouTube answered with a 5xx or nothing but did it.
         there = {it["id"] for it in items}
         for sid, row in self.store.youtube().items():
-            if row["item"] and row["item"] not in there:
+            if row["item"] and row["item"] not in there and row["item"] in self.unsure:
+                self.store.set_youtube(sid, item="")
+            elif row["item"] and row["item"] not in there:
                 self.store.set_youtube(sid, item="", skip=1)
                 log(f"youtube: song {sid} was taken out of the playlist on YouTube; it stays out")
+        self.unsure.clear()
 
     def search(self, song, query):
         doc = self.call("search", "GET", "search", {"part": "snippet", "type": "video", "maxResults": YT_RESULTS, "q": query})
@@ -1789,6 +1799,8 @@ class Playlist:
         try:
             self.call("delete", "DELETE", "playlistItems", {"id": item})
         except YouTubeError as e:
+            if e.maybe_made:  # tried again next pass, unless a read of the playlist finds it gone first
+                self.unsure.add(item)
             if e.status != 404:  # already gone
                 raise
         self.items = [it for it in self.items if it["id"] != item]

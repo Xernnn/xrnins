@@ -1578,6 +1578,32 @@ class PlaylistKeeping(PlaylistBase):
         self.keeper.once()
         self.assertEqual(self.yt.count("GET", "search"), 1 + x.YT_TRIES)  # a read is safe to repeat
 
+    def test_a_video_whose_removal_may_have_gone_through_isnt_taken_for_one_taken_out_on_youtube(self):
+        # A renamed song's old video comes out before its new one goes in. YouTube answered that
+        # removal with a 5xx, having made it, and the playlist was read again before the removal
+        # was tried once more (the day's units ran out first, and a playlist is read again after
+        # 6 hours): the old video's absence was taken for the owner taking it out, so the song
+        # stayed out of the playlist for good.
+        songs = [self.song(day) for day in (1, 2)]
+        self.keeper.once()
+        renamed = self.store.update("songs", songs[0]["id"], {"title": "Another Name"})
+        self.found(renamed, vid(99))
+        real = self.yt.request
+
+        def made_then_failed(method, path, params=None, body=None):
+            answer = real(method, path, params, body)
+            if method == "DELETE":
+                self.yt.request = real
+                raise x.YouTubeError(503, "backendError")
+            return answer
+        self.yt.request = made_then_failed
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(2)])
+        self.keeper.read_at -= x.YT_CHECK_S + 1  # the next pass comes after the quota's night
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(99), vid(2)])
+        self.assertFalse(self.row(renamed)["skip"])
+
     def test_a_playlist_sorted_on_youtube_still_gets_every_song(self):
         self.song(1)
         self.keeper.once()
