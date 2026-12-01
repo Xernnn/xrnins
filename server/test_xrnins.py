@@ -1309,6 +1309,8 @@ class PlaylistBase(unittest.TestCase):
         self.addCleanup(self.store.db.close)
         self.yt = FakeYouTube()
         self.keeper = x.Playlist(self.store, self.yt, PLAYLIST, zone=datetime.timezone.utc)
+        self.waits = []
+        self.keeper.pause = self.waits.append
         self.quiet = mock.patch.object(x, "log")
         self.quiet.start()
         self.addCleanup(self.quiet.stop)
@@ -1470,6 +1472,54 @@ class PlaylistKeeping(PlaylistBase):
         self.yt.fail[("GET", "playlistItems")] = x.YouTubeError(0, "unreachable", "timed out")
         self.assertEqual(self.keeper.once(), x.YT_RETRY_S)
         self.assertEqual(self.keeper.status["state"], "unreachable")
+
+    def test_a_change_youtube_drops_as_busy_is_sent_again(self):
+        # On the first run 13 songs went in, then YouTube answered the 14th with 409 "The operation
+        # was aborted", and the pass ended as an error, with a banner, for 15 minutes.
+        for day in (1, 2, 3):
+            self.song(day)
+        real, refusals = self.yt.request, [2]
+
+        def busy(method, path, params=None, body=None):
+            if method == "POST" and refusals[0]:
+                refusals[0] -= 1
+                raise x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+            return real(method, path, params, body)
+        self.yt.request = busy
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.assertEqual(self.yt.order(), [vid(1), vid(2), vid(3)])
+        self.assertEqual(self.keeper.status["state"], "ok")
+        self.assertIn(x.YT_PAUSE_S, self.waits)
+        self.assertIn(2 * x.YT_PAUSE_S, self.waits)
+
+    def test_changes_go_a_second_apart(self):
+        for day in (1, 2):
+            self.song(day)
+        with mock.patch.object(x.time, "monotonic", return_value=1000.0):
+            self.keeper.once()
+        self.assertEqual(self.waits, [0.0, x.YT_WRITE_GAP_S])  # the first at once, the second a second later
+
+    def test_still_busy_after_every_try_comes_back_in_minutes_without_a_banner(self):
+        self.song(1)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        self.assertEqual(self.keeper.once(), x.YT_BUSY_S)
+        self.assertEqual(self.keeper.status["state"], "busy")
+        self.assertEqual(self.yt.count("POST", "playlistItems"), x.YT_TRIES)
+        self.assertEqual(self.yt.count("GET", "search"), 1)  # the video found is kept: not searched again
+        del self.yt.fail[("POST", "playlistItems")]
+        self.keeper.once()
+        self.assertEqual((self.yt.order(), self.yt.count("GET", "search")), ([vid(1)], 1))
+
+    def test_a_server_error_on_a_change_isnt_sent_twice(self):
+        # After a 5xx the change may have been made: sending it again could put the video in twice.
+        self.song(1)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(503, "backendError")
+        self.keeper.once()
+        self.assertEqual(self.yt.count("POST", "playlistItems"), 1)
+        self.yt.fail[("GET", "search")] = x.YouTubeError(503, "backendError")
+        self.song(2)
+        self.keeper.once()
+        self.assertEqual(self.yt.count("GET", "search"), 1 + x.YT_TRIES)  # a read is safe to repeat
 
     def test_a_playlist_sorted_on_youtube_still_gets_every_song(self):
         self.song(1)
