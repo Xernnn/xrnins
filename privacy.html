@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xrnins · Privacy policy</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header><img src="icon.svg" alt=""><h1>Privacy policy</h1></header>
+<nav><a href="./">Home</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="https://github.com/Xernnn/xrnins">Source</a></nav>
+<p>Last updated 2 December 2026.</p>
+
+<p>xrnins is a program each person runs for themselves, on a server of their own. Nobody else runs
+it for you, and its author receives nothing from any copy of it: no data, no logs, no analytics.</p>
+
+<h2>What it keeps</h2>
+<p>The songs you add (title, artists, genre, day), your notes on songs put on hold, and, if you
+connect YouTube, which video belongs to which song. All of it stays in a file on your own server.</p>
+
+<h2>YouTube</h2>
+<p>If you sign in with Google, xrnins uses the YouTube Data API (YouTube API Services) with the
+access you grant, <code>https://www.googleapis.com/auth/youtube</code>, only to:</p>
+<ul>
+<li>search YouTube for each of your songs;</li>
+<li>make one playlist on your account, or use one of yours that you choose;</li>
+<li>read that playlist, and add, move and remove videos in it to match your song list;</li>
+<li>look up the name of a video whose link you paste.</li>
+</ul>
+<p>It does not read, change or delete anything else on your account. The sign-in (a Google OAuth
+refresh token) is stored only in a settings file on your own server, readable only by you, and is
+sent only to Google. Nothing from your YouTube or Google account is shared with anyone, sold, or
+used for advertising.</p>
+<p>By using the YouTube part you also agree to the <a href="https://www.youtube.com/t/terms">YouTube
+Terms of Service</a>, and Google handles your data under the
+<a href="https://policies.google.com/privacy">Google Privacy Policy</a>.</p>
+
+<h2>Removing access and data</h2>
+<p>Take the access back at any time at
+<a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>, or at
+<a href="https://security.google.com/settings/security/permissions">Google's security settings</a>.
+Deleting the <code>"youtube"</code> part of the settings file on your server deletes the stored
+sign-in; deleting the server's data folder deletes everything xrnins kept.</p>
+
+<h2>Contact</h2>
+<p>Questions go to <a href="https://github.com/Xernnn/xrnins/issues">github.com/Xernnn/xrnins/issues</a>.</p>
+</main>
+</body>
+</html>
