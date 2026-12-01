@@ -347,7 +347,14 @@ button.link {
 .sheet.holds .act { text-align: left; }
 .sheet td.act { overflow: visible; }
 .act button + button { margin-left: 4px; }
+.songs.has-yt col.c-act { width: 84px; }
 .songs .act .link { opacity: 0; }
+/* A song's video: ▶ in the playlist, ▷ on its way, – left out, ! unavailable, ? none found. */
+.songs .act .yt { display: inline-block; width: 20px; text-decoration: none; color: var(--muted); }
+.songs .act .yt.in { color: var(--focus); }
+.songs .yt.bad { color: var(--danger); font-weight: 700; }
+#playlist { color: var(--focus); text-decoration: none; margin-left: 6px; }
+#playlist:hover { text-decoration: underline; }
 .songs tr.rec:hover .act .link, .songs .act .link:focus-visible { opacity: 1; }
 
 .holds thead th { background: var(--input); }
@@ -363,6 +370,13 @@ button.link {
 /* Relative, so the hidden labels' boxes stay inside the row and never stretch the page. */
 .rowform { position: relative; display: grid; align-items: center; }
 .songs .rowform { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 84px 112px 56px; }
+.songs.has-yt .rowform { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 84px 112px 84px; }
+.rowform .tube { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center; padding: 3px 4px; min-width: 0; }
+.rowform .tube > label:first-child { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.rowform .tube > label:first-child .f-label { position: static; width: auto; height: auto; clip-path: none; overflow: visible; color: var(--muted); }
+.rowform .tube .check { flex: none; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.rowform .tube .check input { width: auto; height: auto; }
+.rowform .tube a.yt { flex: 0 1 40%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--focus); text-decoration: none; }
 .holds .rowform { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 260px; }
 .rowform > label, .rowform > .fixed, .rowform > .pair, .rowform > .go { padding: 3px 4px; min-width: 0; }
 .rowform input, .rowform select, .rowform textarea {
@@ -432,7 +446,7 @@ button.link {
   .sheet td.genre { white-space: nowrap; overflow-wrap: normal; }
   /* The Fix buttons and the Note column fold away: a row opens with a tap, and the note shows
      under its title. The Note column stays, empty, so the cells after it keep their places. */
-  .songs col.c-act, .holds col.c-note { width: 0; }
+  .songs col.c-act, .songs.has-yt col.c-act, .holds col.c-note { width: 0; }
   .songs .act { display: none; }
   .holds .note { padding: 0; border: none; visibility: hidden; white-space: nowrap; font-size: 0; }
   .holds .fix { display: none; }
@@ -469,6 +483,10 @@ button.link {
   .rowform input, .rowform select, .rowform textarea { height: 32px; font-size: 14px; }
   .rowform .fixed { padding-left: 2px; white-space: normal; }
   .rowform .pair > label { display: block; }
+  .rowform .tube { flex-wrap: wrap; padding: 2px; }
+  .rowform .tube > label:first-child { flex: 1 1 100%; display: block; }
+  .rowform .tube > label:first-child .f-label { display: block; font-size: 11px; }
+  .rowform .tube a.yt { flex: 1 1 0; }
   .rowform > .go { justify-content: flex-start; align-self: end; }
   .rowform > .go.third button { flex: 1; height: 32px; }
   button.small { padding: 4px 12px; font-size: 13px; }

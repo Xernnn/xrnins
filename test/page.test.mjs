@@ -3,7 +3,10 @@
 // Every song here is made up; never put real ones in this repo.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { botLabel, dashboard, DOUBLE_MS, failLabel, holdList, secondClick, songList, TOP_ARTISTS } from '../web/model.js';
+import {
+  botLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
+  tubeMark, videoOf,
+} from '../web/model.js';
 
 const GENRES = ['VPOP', 'USUK', 'JPOP', 'MISC', 'KPOP', 'GAME', 'INST', 'VOCALOID'];
 let nextId = 1;
@@ -150,4 +153,48 @@ test("the bot's banner says what's wrong, and a chat that isn't a chat id is one
 test('a message from another chat is in the banner, with the chat it came from', () => {
   const error = 'a message came from chat 4242, but the "chat" in bot.json is 100';
   assert.equal(botLabel({ state: 'otherchat', error }), `Bot: ignored another chat: ${error}`);
+});
+
+test('a YouTube link of any kind names its video, as the server reads it', () => {
+  for (const link of ['madeup00001', 'https://www.youtube.com/watch?v=madeup00001', 'https://youtu.be/madeup00001?si=x',
+    'https://music.youtube.com/watch?v=madeup00001&list=PLmadeup0000001', 'youtube.com/shorts/madeup00001']) {
+    assert.equal(videoOf(link), 'madeup00001', link);
+  }
+  for (const link of ['', 'https://www.youtube.com/watch?v=short', 'https://example.com/', 'madeup000012']) assert.equal(videoOf(link), null, link);
+});
+
+test("a song's mark says where its video is", () => {
+  const found = { video: 'madeup00001', name: 'Made Up (Official Video)', channel: 'Alex Example', inList: true, searched: true };
+  assert.deepEqual(tubeMark(found), { mark: '▶', state: 'in', label: 'Made Up (Official Video) · Alex Example' });
+  assert.equal(tubeMark({ ...found, inList: false }).mark, '▷');
+  assert.equal(tubeMark({ ...found, skip: true }).state, 'out');
+  assert.equal(tubeMark({ ...found, note: 'unavailable' }).state, 'bad');
+  assert.equal(tubeMark({ video: '', searched: true }).state, 'none');
+  assert.equal(tubeMark({ video: '', searched: false }), null);
+  assert.equal(tubeMark(undefined), null);
+});
+
+test('saving a form asks the server only for what changed about the video', () => {
+  const tube = { video: 'madeup00001', skip: false };
+  assert.equal(tubeChange(tube, 'https://www.youtube.com/watch?v=madeup00001', false), null);
+  assert.equal(tubeChange(tube, 'https://youtu.be/madeup00001', false), null);
+  assert.deepEqual(tubeChange(tube, 'https://youtu.be/madeup00002', false), { video: 'https://youtu.be/madeup00002' });
+  assert.deepEqual(tubeChange(tube, '', false), { video: '' });
+  assert.deepEqual(tubeChange(tube, 'https://youtu.be/madeup00001', true), { skip: true });
+  assert.equal(tubeChange({ ...tube, skip: true }, '', true), null);
+  assert.deepEqual(tubeChange({ ...tube, skip: true }, '', false), { video: '' });
+  assert.equal(tubeChange(undefined, '', false), null);
+  assert.deepEqual(tubeChange(undefined, 'not a link', false), { video: 'not a link' }); // the server says why not
+});
+
+test('the playlist count and the banner', () => {
+  const data = { songs: [song('One', 'A', 1, 'VPOP'), song('Two', 'A', 2, 'VPOP'), song(' ', 'A', 3, 'VPOP')], youtube: {} };
+  data.youtube[data.songs[0].id] = { inList: true };
+  data.youtube[data.songs[1].id] = { inList: false };
+  assert.equal(playlistCount(data), 'Playlist 1/2');
+  assert.equal(tubeLabel({ state: 'ok' }), null);
+  assert.equal(tubeLabel({ state: 'quota' }), null);
+  assert.equal(tubeLabel(undefined), null);
+  assert.equal(tubeLabel({ state: 'signin', error: 'x' }), 'YouTube: signed out (run youtube-login)');
+  assert.equal(tubeLabel({ state: 'error', error: 'HTTP 500' }), 'YouTube error: HTTP 500');
 });

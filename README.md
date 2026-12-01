@@ -9,7 +9,8 @@ line) and it becomes the next day's; it warns about a song that's already there,
 list of songs for later, searches by title, artist, genre or "day 26", and shows leaderboards. A
 page on the home server looks like the sheet did, with its Dashboard, Songs and OnHold tabs, and
 lets you fix or delete anything. The same program also runs a second bot, the Daily Story Bot,
-which sends the day's cover image at 2am Sydney time.
+which sends the day's cover image at 2am Sydney time, and, once signed in, it keeps every song in
+a YouTube playlist on your account.
 
 Both bots used to be Google Apps Scripts: the song bot bound to a Google Sheet, the cover bot
 reading a Google Drive folder. Those scripts are kept in [apps-script/](apps-script/) as the record
@@ -140,6 +141,63 @@ they're made elsewhere and copied up.
 *The Daily Story Bot's real replies to `/start` and `/sendnow`, recorded the same way, with a
 made-up cover.*
 
+## The YouTube playlist
+
+Every song can also be a video in one YouTube playlist on your account, kept in day order as songs
+come, change and go. It's off until you sign the server in (below); until then the page looks as it
+always has.
+
+- **Finding the video.** For each song the server searches YouTube for its title and artists and
+  takes the result most like the song itself: its title in the video's, its artist in the video's
+  or the channel's name, an official channel (an artist's own, VEVO, "– Topic") ahead of the rest,
+  and covers, karaoke, remixes, lofi, sped-up and live versions behind, unless the song's own title
+  says so.
+- **Keeping it.** A new song is in the playlist within a minute, at its day's place. A renamed song
+  is searched again and its video swapped in place; a song moved to another day has its video moved;
+  a deleted (or undone) song takes its video with it. Videos you put in the playlist yourself are
+  left alone, and a video already there when the playlist is first used is taken as its song's
+  instead of added twice.
+- **Fixing one.** In Songs, ▶ beside a song opens its video. Fix the song, and its YouTube field
+  takes another link (youtu.be, watch, Shorts or YouTube Music): that video stays the song's even
+  if it's renamed. Empty the field to search again; tick "Not in playlist" to leave the song out.
+  A video taken out of the playlist on YouTube stays out, and shows as left out. ▷ is a video on
+  its way in, ! one YouTube no longer has (deleted or made private), and ? a song nothing was
+  found for.
+- **The quota.** Google gives a project 10,000 units a day: a search costs 100 and each change to
+  the playlist 50, so a new song costs 150. The server spends up to 9,000 a day, newest songs
+  first, and carries on after midnight Pacific time (about 6pm in Sydney) when the day's run out:
+  a list of 300 songs goes in over five or six days, after which a day's new song is a small part
+  of one day's units. "Playlist 120/313" above the songs says how far it's got.
+- **The sign-in** is a Google OAuth refresh token kept under `"youtube"` in `bot.json`, beside the
+  bots' tokens, readable only by you. If it stops working (you took the access back, or the
+  Google project's app was left in testing, where sign-ins last 7 days), the page's banner says
+  "YouTube: signed out" until `youtube-login` is run again.
+
+### Setting it up
+
+It needs a Google Cloud project of your own, which takes ten minutes once:
+
+1. At <https://console.cloud.google.com>, make a project (any name), and under **APIs & Services →
+   Library** turn on **YouTube Data API v3**.
+2. Under **Google Auth Platform**: in **Branding**, give the app a name and your address; in
+   **Audience**, choose **External**, then **Publish app** so it's *In production*. (Left in
+   *Testing*, the sign-in ends after 7 days.) Google doesn't need to review an app only you use:
+   when you sign in it says the app isn't verified, and **Advanced → Go to …** carries on.
+3. In **Clients**, make a client of the type **TVs and Limited Input devices**, and keep its client
+   ID and secret to hand.
+4. On the server, sign in. It asks for the ID and secret, then shows a code to type at
+   google.com/device on your phone, where you pick the YouTube account (or channel) the playlist
+   is for. Then press Enter for a new playlist, named and private, unlisted or public as you like,
+   or paste the link of one of yours.
+
+   ```sh
+   ssh -t homeserver 'python ~/xrnins/xrnins.py youtube-login --config ~/.config/xrnins/bot.json'
+   ssh homeserver 'sv restart xrnins'
+   ```
+
+The log says how it goes, on `youtube:` lines (`youtube: Day 307 is in the playlist`,
+`youtube: quota` when the day's units are spent).
+
 ## How it differs from the scripts
 
 - **The bots ask Telegram for messages** (long polling) instead of Telegram posting to a web app, so
@@ -195,14 +253,18 @@ until 30 November 2026. Its files:
 - `~/xrnins/xrnins.py` and `~/xrnins/web/`: what `deploy.sh` copies up.
 - `~/xrnins/data/xrnins.sqlite`: the songs, the holds, and each bot's place and state.
 - `~/xrnins/data/covers/`: the covers.
-- `~/.config/xrnins/bot.json`: the bots' tokens and chats, readable only by the owner:
-  `{"token": ..., "chat": ..., "covers": {"token": ..., "chat": ...}}`. Never in this repo.
+- `~/.config/xrnins/bot.json`: the bots' tokens and chats, and the YouTube sign-in, readable only
+  by the owner: `{"token": ..., "chat": ..., "covers": {"token": ..., "chat": ...}, "youtube":
+  {"client_id": ..., "client_secret": ..., "refresh_token": ..., "playlist": ...}}`. Never in this
+  repo.
 - The log: `$PREFIX/var/log/sv/xrnins/current`. A bot says each change of state once:
   `bot: ok`, `covers bot: ok`, `covers: ok`, or `webhook` (Telegram still sends to the Apps
   Script), `twice` (another copy is polling with the same token), `nochat`, `badchat` (the chat
   in bot.json isn't a chat id, the number Telegram gives a chat, so it answers no one; said as soon
   as it starts), `otherchat` (a message came from a chat other than bot.json's, until bot.json's
-  own chat is heard from again), `unreachable`, `refused`. Every update a bot ignores is logged
+  own chat is heard from again), `unreachable`, `refused`. The playlist says `youtube: ok`, `quota`
+  (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `unreachable` or
+  `error`. Every update a bot ignores is logged
   with the chat it came from (`bot: update 812 from chat 4242 ignored: ...`), never with what it
   said, so a wrong chat id in bot.json shows the right one in the log.
 
@@ -227,6 +289,7 @@ python ~/xrnins/xrnins.py webhook-off [--covers] --config ~/.config/xrnins/bot.j
 python ~/xrnins/xrnins.py import <export.xlsx> --data ~/xrnins/data [--replace]
 python ~/xrnins/xrnins.py covers <zip or folder> --data ~/xrnins/data
 python ~/xrnins/xrnins.py covers-bot --config ~/.config/xrnins/bot.json      # asks for the cover bot's token and chat
+python ~/xrnins/xrnins.py youtube-login --config ~/.config/xrnins/bot.json   # signs in to YouTube and picks the playlist
 ```
 
 ## Moving over from the scripts
@@ -321,11 +384,12 @@ cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (124 tests) drive both bots against a fake Telegram, import a made-up sheet, add made-up
-covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and as an
-earlier run left it; the second (13) check the page's own arithmetic (`web/model.js`: the Dashboard's
-groups and counts, the Songs tab's find and order, the double click, the error labels and the bot's
-banner). Every song in them is made up; never add real ones, an export of the sheet, or a real
+The first (150 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+YouTube (searches, inserts, moves, removals, the day's quota, sign-in), import a made-up sheet, add
+made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
+as an earlier run left it; the second (17) check the page's own arithmetic (`web/model.js`: the
+Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
+the bot's banner, and each song's video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
 cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 
@@ -339,7 +403,7 @@ a plain transcript and screenshotted in headless Chromium. Nothing reached Teleg
 
 | | |
 |---|---|
-| `server/xrnins.py` | the bots, the store, the importer and the page's server, in one file |
+| `server/xrnins.py` | the bots, the store, the YouTube playlist, the importer and the page's server, in one file |
 | `server/test_xrnins.py` | its tests |
 | `server/deploy.sh` | installs or updates it on the home server |
 | `web/` | the page: `index.html`, `app.js` (the DOM), `model.js` (the arithmetic), `style.css`, the icon, and the font with its note (`web/README.md`) |
