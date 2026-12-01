@@ -15,6 +15,8 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
     POST   /api/songs               {title, artists, genre, day?, fromHold?}: day defaults to the next
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
     DELETE /api/songs/<id>          needs If-Match: "<updated>"
+    POST   /api/youtube/<id>        {"video": "<link>"} sets a song's video by hand, {"video": ""} goes
+                                    back to searching, {"skip": true} leaves it out of the playlist
     POST   /api/holds               {title, artists?, note?}
     PUT    /api/holds/<id>          {title, artists, note}; needs If-Match: "<updated>"
     DELETE /api/holds/<id>          needs If-Match: "<updated>"
@@ -37,6 +39,7 @@ also write to and refuse.
     python3 xrnins.py covers <zip or folder of Day_<n>.png> --data ~/xrnins/data
     python3 xrnins.py covers-bot --config ~/.config/xrnins/bot.json
     python3 xrnins.py check|webhook-off --covers --config ~/.config/xrnins/bot.json [--data ...]
+    python3 xrnins.py youtube-login --config ~/.config/xrnins/bot.json
 
 bot.json is {"token": "<from BotFather>", "chat": "<the one chat it answers>"}, readable only by
 you, which `song-bot` writes. The chat is the number Telegram gives it; with none, or one that isn't
@@ -49,6 +52,11 @@ The daily cover (apps-script/coverbot.gs) is a second bot, the Daily Story Bot, 
 under "covers" in bot.json ({"covers": {"token": ..., "chat": ...}}, which `covers-bot` writes). At
 2am Sydney time it sends that day's cover from <data>/covers, which `covers` fills; `--covers`
 points `check` and `webhook-off` at it.
+
+The YouTube playlist (see Playlist) puts every song's video in one playlist on the owner's account,
+and keeps it so as songs come and change. `youtube-login` signs the server in and picks the playlist,
+under "youtube" in bot.json ({"client_id", "client_secret", "refresh_token", "playlist"}); /api/data
+then carries each song's video, and /api/status how the playlist is doing.
 """
 import argparse
 import base64
@@ -57,6 +65,7 @@ import fcntl
 import getpass
 import hashlib
 import hmac
+import html
 import ipaddress
 import json
 import math
@@ -69,6 +78,7 @@ import threading
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -305,6 +315,11 @@ CREATE TABLE IF NOT EXISTS holds(
 CREATE TABLE IF NOT EXISTS chat_state(user TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS searches(key TEXT PRIMARY KEY, query TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS youtube(
+    song INTEGER PRIMARY KEY, video TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+    channel TEXT NOT NULL DEFAULT '', query TEXT NOT NULL DEFAULT '', manual INTEGER NOT NULL DEFAULT 0,
+    item TEXT NOT NULL DEFAULT '', skip INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL DEFAULT 0);
 """
 SONG_FIELDS = "id, title, artists, day, genre, added, updated"
 HOLD_FIELDS = "id, title, artists, note, added, updated"
@@ -322,6 +337,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        self.dirty = threading.Event()  # set when a song is added, changed or deleted: the playlist follows
 
     def rows(self, sql, params=()):
         with self.lock:
@@ -355,6 +371,7 @@ class Store:
                                   (title, artists, day, genre, stamp, stamp))
             if from_hold is not None:
                 self.db.execute("DELETE FROM holds WHERE id = ?", (from_hold,))
+            self.dirty.set()
             return self.song(cur.lastrowid)
 
     def add_hold(self, title, artists, note):
@@ -375,6 +392,8 @@ class Store:
             stamp = max(now_ms(), cur["updated"] + 1)
             cols = ", ".join(f"{k} = ?" for k in fields)
             self.db.execute(f"UPDATE {table} SET {cols}, updated = ? WHERE id = ?", (*fields.values(), stamp, rid))
+            if table == "songs":
+                self.dirty.set()
             return self.song(rid) if table == "songs" else self.hold(rid)
 
     def delete(self, table, rid, expect=None):
@@ -386,6 +405,8 @@ class Store:
             if expect is not None and cur["updated"] != expect:
                 return False
             self.db.execute(f"DELETE FROM {table} WHERE id = ?", (rid,))
+            if table == "songs":
+                self.dirty.set()
             return True
 
     def get_state(self, user, newer_than=None):
@@ -423,6 +444,27 @@ class Store:
     def set_meta(self, key, value):
         with self.lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, str(value)))
+
+    def youtube(self):
+        """{song id: its video and its place in the playlist}, for the songs the playlist has dealt with."""
+        return {r["song"]: r for r in self.rows("SELECT * FROM youtube")}
+
+    def youtube_row(self, sid):
+        found = self.rows("SELECT * FROM youtube WHERE song = ?", (sid,))
+        return found[0] if found else None
+
+    def set_youtube(self, sid, **fields):
+        """Changes [fields] (of YT_FIELDS) of a song's video; returns the whole row."""
+        assert fields and set(fields) <= set(YT_FIELDS), fields
+        with self.lock, self.db:
+            self.db.execute("INSERT OR IGNORE INTO youtube(song) VALUES(?)", (sid,))
+            cols = ", ".join(f"{k} = ?" for k in fields)
+            self.db.execute(f"UPDATE youtube SET {cols}, at = ? WHERE song = ?", (*fields.values(), now_ms(), sid))
+            return self.rows("SELECT * FROM youtube WHERE song = ?", (sid,))[0]
+
+    def drop_youtube(self, sid):
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM youtube WHERE song = ?", (sid,))
 
 
 # ---- Telegram ------------------------------------------------------------------------------------
@@ -1440,6 +1482,559 @@ def add_covers(folder, source):
     return done
 
 
+# ---- the YouTube playlist -----------------------------------------------------------------------------
+#
+# Every song as a video in one playlist on the owner's YouTube account, in day order, kept so as songs
+# come, change and go. YouTube's Data API is the only way in, so it takes a Google Cloud project of
+# the owner's with an OAuth client of the "TVs and Limited Input devices" kind: the server has no
+# browser, and signs in with a code typed at google.com/device (`youtube-login`). The project gets
+# 10,000 units a day, which a search spends 100 of and each playlist change 50: a new song a day costs
+# 150, and the first fill of a few hundred goes in over a few days, newest songs first.
+
+YT_SCOPE = "https://www.googleapis.com/auth/youtube"
+YT_DEVICE_URL = "https://oauth2.googleapis.com/device/code"
+YT_TOKEN_URL = "https://oauth2.googleapis.com/token"
+YT_API = "https://www.googleapis.com/youtube/v3"
+YT_COST = {"list": 1, "search": 100, "insert": 50, "update": 50, "delete": 50}
+YT_BUDGET = 9000  # of the 10,000 units a day, leaving room for youtube-login and a slip in the count
+YT_ZONE = "America/Los_Angeles"  # the quota starts again at midnight Pacific time
+YT_CHECK_S = 6 * 3600  # with nothing to do, the playlist is read again this often, for changes made on YouTube
+YT_RETRY_S = 900  # after YouTube couldn't be reached or failed
+YT_RESULTS = 10  # a search's results to choose from; one search costs the same for 1 or 50
+YT_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+YT_LIST_ID = re.compile(r"[A-Za-z0-9_-]{10,64}")
+YT_DEFAULT_TITLE = "Song of the day"
+# Words that make a video something other than the song itself, unless the song's own title has them.
+YT_NOT_THE_SONG = ("cover", "karaoke", "beat", "remix", "nightcore", "sped up", "slowed", "reverb", "8d", "live",
+                   "reaction", "lofi", "lo fi", "1 hour", "loop", "tutorial", "instrumental", "off vocal",
+                   "parody", "mashup", "teaser", "trailer", "dance practice", "fanmade", "amv")
+YT_FIELDS = ("video", "name", "channel", "query", "manual", "item", "skip", "note")
+
+
+def fold_words(s):
+    """Lower case, no accents, letters and numbers only, brackets kept: "Song (Cover)" stays a cover."""
+    s = unicodedata.normalize("NFD", str(s or "").lower())
+    s = "".join(c for c in s if not unicodedata.category(c).startswith("M")).replace("đ", "d")
+    s = "".join(c if letter_number_or_space(c) else " " for c in s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def song_query(song):
+    """What's searched for a song: its title and artists, as they'd be typed into YouTube."""
+    return f"{song['title']} {' '.join(split_artists(song['artists']))}".strip()
+
+
+def video_score(song, rank, name, channel):
+    """How likely a search result is the song itself: its title in the video's, its artist in the
+    video's or the channel's name, an official channel, none of the words of a cover or a remix, and
+    YouTube's own order to break ties."""
+    want, got, chan = fold_words(song["title"]), fold_words(name), fold_words(channel)
+    artists = [a for a in (fold_words(a) for a in split_artists(song["artists"])) if a]
+    if contains_words(got, want):
+        title = 1.0
+    else:
+        parts = [p for p in re.split(r"[-|/:()\[\]【】「」『』〈〉《》–—]", name) if p.strip()]
+        title = max((similarity(p, song["title"]) for p in parts), default=0)
+    artist = 1.0 if any(contains_words(got, a) or contains_words(chan, a) for a in artists) else 0.0
+    official = chan.endswith(" topic") or "vevo" in chan or any(contains_words(chan, a) for a in artists)
+    odd = sum(1 for w in YT_NOT_THE_SONG if contains_words(got, w) and not contains_words(want, w)
+              and not (w == "instrumental" and song.get("genre") == "INST"))
+    return 50 * title + 30 * artist + 10 * official - 40 * odd - 3 * rank
+
+
+def video_id(text):
+    """The video a link or an id names ("youtu.be/…", "watch?v=…", "/shorts/…", YouTube Music's),
+    or None."""
+    text = str(text or "").strip()
+    if YT_ID.fullmatch(text):
+        return text
+    m = re.search(r"(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", text)
+    return m.group(1) if m else None
+
+
+def playlist_id(text):
+    """The playlist a link or an id names, or None."""
+    text = str(text or "").strip()
+    m = re.search(r"[?&]list=([A-Za-z0-9_-]+)", text)
+    found = m.group(1) if m else text
+    return found if YT_LIST_ID.fullmatch(found) else None
+
+
+def http_json(method, url, form=None, body=None, headers=None, timeout=30):
+    """(status, answer) for a request to Google; status 0 when it couldn't be reached. The answer is
+    {} when it wasn't a JSON object."""
+    h = dict(headers or {})
+    data = None
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode()
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+    elif body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode()
+        h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except OSError as e:
+        return 0, {"error": {"message": f"{type(e).__name__}: {e}"}}
+    try:
+        doc = json.loads(raw) if raw else {}
+    except ValueError:
+        doc = {}
+    return status, doc if isinstance(doc, dict) else {}
+
+
+class YouTubeError(Exception):
+    """A call YouTube refused or never answered. [reason] is YouTube's (quotaExceeded,
+    playlistNotFound, videoNotFound, …), or "signin" when the sign-in no longer works, or
+    "unreachable"."""
+
+    def __init__(self, status, reason, message=""):
+        super().__init__(f"{status} {reason}{': ' + message if message else ''}")
+        self.status, self.reason, self.message = status, reason, message
+
+    @property
+    def quota(self):
+        return self.reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded")
+
+
+class YouTubeApi:
+    """YouTube's Data API as the owner: an access token from the refresh token youtube-login got,
+    renewed when it runs out."""
+
+    def __init__(self, client_id, client_secret, refresh_token, http=http_json):
+        self.client_id, self.client_secret, self.refresh_token = client_id, client_secret, refresh_token
+        self.http = http
+        self.access, self.expires = None, 0.0
+
+    def token(self):
+        if self.access and time.monotonic() < self.expires - 60:
+            return self.access
+        status, doc = self.http("POST", YT_TOKEN_URL, form={
+            "client_id": self.client_id, "client_secret": self.client_secret,
+            "refresh_token": self.refresh_token, "grant_type": "refresh_token"})
+        if status == 200 and isinstance(doc.get("access_token"), str):
+            self.access = doc["access_token"]
+            self.expires = time.monotonic() + int_or(str(doc.get("expires_in", "")), 3600)
+            return self.access
+        said = str(doc.get("error_description") or doc.get("error") or "")
+        if doc.get("error") in ("invalid_grant", "invalid_client", "unauthorized_client", "deleted_client"):
+            raise YouTubeError(status, "signin", said)
+        raise YouTubeError(status, "unreachable" if not status else "token", said or "no answer")
+
+    def request(self, method, path, params=None, body=None):
+        for attempt in (1, 2):
+            status, doc = self.http(method, f"{YT_API}/{path}?{urllib.parse.urlencode(params or {})}", body=body,
+                                    headers={"Authorization": f"Bearer {self.token()}"})
+            if status == 401 and attempt == 1:
+                self.access = None  # taken back early; one new token, once
+                continue
+            break
+        if 200 <= status < 300:
+            return doc
+        err = doc.get("error") if isinstance(doc.get("error"), dict) else {}
+        found = err.get("errors") if isinstance(err.get("errors"), list) else []
+        reason = (found[0].get("reason") if found and isinstance(found[0], dict) else None) or err.get("status") or "error"
+        raise YouTubeError(status, "unreachable" if not status else str(reason), str(err.get("message") or ""))
+
+
+class OutOfQuota(Exception):
+    pass
+
+
+class Playlist:
+    """Keeps the playlist as the songs are: each song's video found by a search (or set on the page),
+    put in at its day's place, moved when its day changes and taken out when the song goes. It works
+    newest song first, so a new song is in the day it's added even while older ones are still going
+    in, and stops for the day when the day's units are spent.
+
+    The songs are what the playlist follows, with three exceptions. A video taken out of the playlist
+    on YouTube stays out (the page shows the song left out, and can put it back). A video already in
+    the playlist when it's first used is taken as its song's rather than added twice. And anything
+    else put in the playlist by hand is left where it is."""
+
+    def __init__(self, store, api, playlist, budget=YT_BUDGET, zone=None):
+        self.store = store
+        self.api = api
+        self.playlist = playlist
+        self.budget = budget
+        self.zone = zone or load_zone(YT_ZONE) or datetime.timezone(datetime.timedelta(hours=-8))
+        self.items = None  # [{"id", "video"}] in the playlist's order, as last read and since changed
+        self.read_at = 0.0
+        self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
+        self.status = {"state": "starting", "since": now_ms(), "error": "", "playlist": playlist, "inList": 0, "songs": 0}
+
+    def note(self, state, error=""):
+        if self.status["state"] != state or self.status["error"] != error:
+            self.status = {**self.status, "state": state, "since": now_ms(), "error": error}
+            log(f"youtube: {state}{': ' + error if error else ''}")
+
+    # The units spent today, Pacific time, kept in meta so a restart doesn't start the count again.
+    def today(self):
+        return datetime.datetime.now(self.zone).date().isoformat()
+
+    def used(self):
+        try:
+            doc = json.loads(self.store.meta("yt_quota", "{}"))
+        except ValueError:
+            doc = {}
+        return doc.get("used", 0) if isinstance(doc, dict) and doc.get("day") == self.today() else 0
+
+    def spend(self, kind):
+        used = self.used()
+        if used + YT_COST[kind] > self.budget:
+            raise OutOfQuota()
+        self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": used + YT_COST[kind]}))
+
+    def until_reset(self):
+        now = datetime.datetime.now(self.zone)
+        midnight = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), datetime.time(), now.tzinfo)
+        return max(60, int((midnight - now).total_seconds()) + 300)
+
+    def call(self, kind, method, path, params=None, body=None):
+        self.spend(kind)
+        try:
+            return self.api.request(method, path, params, body)
+        except YouTubeError as e:
+            if e.quota:
+                self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": self.budget}))
+                raise OutOfQuota() from e
+            raise
+
+    # ---- what YouTube has --------------------------------------------------------------------------
+
+    def read(self):
+        items, page = [], None
+        while True:
+            params = {"part": "contentDetails", "playlistId": self.playlist, "maxResults": 50}
+            if page:
+                params["pageToken"] = page
+            doc = self.call("list", "GET", "playlistItems", params)
+            for it in doc.get("items") or []:
+                if isinstance(it, dict) and isinstance(it.get("id"), str):
+                    items.append({"id": it["id"], "video": str((it.get("contentDetails") or {}).get("videoId") or "")})
+            page = doc.get("nextPageToken")
+            if not page:
+                break
+        self.items = items
+        self.read_at = time.monotonic()
+        # A song whose video is no longer there was taken out on YouTube: it stays out.
+        there = {it["id"] for it in items}
+        for sid, row in self.store.youtube().items():
+            if row["item"] and row["item"] not in there:
+                self.store.set_youtube(sid, item="", skip=1)
+                log(f"youtube: song {sid} was taken out of the playlist on YouTube; it stays out")
+
+    def search(self, song, query):
+        doc = self.call("search", "GET", "search", {"part": "snippet", "type": "video", "maxResults": YT_RESULTS, "q": query})
+        best = None
+        for rank, it in enumerate(doc.get("items") or []):
+            vid = ((it or {}).get("id") or {}).get("videoId")
+            sn = (it or {}).get("snippet") or {}
+            if not isinstance(vid, str) or not YT_ID.fullmatch(vid) or sn.get("liveBroadcastContent") in ("live", "upcoming"):
+                continue
+            name, channel = html.unescape(str(sn.get("title") or "")), html.unescape(str(sn.get("channelTitle") or ""))
+            score = video_score(song, rank, name, channel)
+            if best is None or score > best[0]:
+                best = (score, {"video": vid, "name": name, "channel": channel})
+        return best[1] if best else None
+
+    def look_up(self, video):
+        """A video's name and channel, for one set by hand; None when YouTube has no such video."""
+        doc = self.call("list", "GET", "videos", {"part": "snippet", "id": video})
+        found = [it for it in doc.get("items") or [] if isinstance(it, dict)]
+        if not found:
+            return None
+        sn = found[0].get("snippet") or {}
+        return {"name": str(sn.get("title") or ""), "channel": str(sn.get("channelTitle") or "")}
+
+    # ---- changing it -------------------------------------------------------------------------------
+
+    def remove(self, item):
+        try:
+            self.call("delete", "DELETE", "playlistItems", {"id": item})
+        except YouTubeError as e:
+            if e.status != 404:  # already gone
+                raise
+        self.items = [it for it in self.items if it["id"] != item]
+
+    def place(self, key, owners, songs, items=None):
+        """Where in [items] (the playlist) a song sorting at [key] goes: before the first of the songs'
+        videos that sorts after it, or after the last of them. None (the end) when it has none of them."""
+        last = None
+        for i, it in enumerate(self.items if items is None else items):
+            sid = owners.get(it["id"])
+            if sid is None:
+                continue
+            if sort_key(songs[sid]) > key:
+                return i
+            last = i
+        return None if last is None else last + 1
+
+    def insert(self, video, position):
+        snippet = {"playlistId": self.playlist, "resourceId": {"kind": "youtube#video", "videoId": video}}
+        if position is not None and self.manual_sort:
+            snippet["position"] = position
+        try:
+            doc = self.call("insert", "POST", "playlistItems", {"part": "snippet"}, {"snippet": snippet})
+        except YouTubeError as e:
+            if e.reason != "manualSortRequired" or "position" not in snippet:
+                raise
+            # Sorted on YouTube by date or popularity: it goes in where YouTube puts it.
+            self.manual_sort = False
+            del snippet["position"]
+            doc = self.call("insert", "POST", "playlistItems", {"part": "snippet"}, {"snippet": snippet})
+        item = str(doc.get("id") or "")
+        at = len(self.items) if "position" not in snippet else snippet["position"]
+        self.items.insert(at, {"id": item, "video": video})
+        return item
+
+    def owners(self, songs):
+        """{playlist item: song id} for the songs' videos in the playlist."""
+        return {row["item"]: sid for sid, row in self.store.youtube().items() if row["item"] and sid in songs}
+
+    def settle(self, song, songs):
+        """Gets one song's video into the playlist at its place, searching for it first if need be."""
+        sid = song["id"]
+        row = self.store.youtube_row(sid) or {**{k: "" for k in YT_FIELDS}, "manual": 0, "skip": 0}
+        listed = {it["id"]: it["video"] for it in self.items}
+        if row["item"] and row["item"] not in listed:
+            row = self.store.set_youtube(sid, item="")
+        query = song_query(song)
+        if row["note"] and not row["manual"] and row["query"] != query:
+            row = self.store.set_youtube(sid, note="")  # renamed since its video went: search again
+        if row["skip"] or row["note"]:
+            if row["item"]:  # left out on the page, or its video can't go in: out of the playlist too
+                self.remove(row["item"])
+                self.store.set_youtube(sid, item="")
+            return
+        if not row["manual"] and row["query"] != query:
+            found = self.search(song, query) or {"video": "", "name": "", "channel": ""}
+            if self.moved_on(sid, row):
+                return
+            row = self.store.set_youtube(sid, query=query, **found)
+        elif row["manual"] and row["video"] and not row["name"]:
+            found = self.look_up(row["video"])
+            if self.moved_on(sid, row):
+                return
+            row = self.store.set_youtube(sid, **found) if found else self.store.set_youtube(sid, note="unavailable")
+            if not found:
+                return
+        if row["item"] and listed.get(row["item"]) != row["video"]:
+            self.remove(row["item"])  # its video changed
+            row = self.store.set_youtube(sid, item="")
+        if not row["video"] or row["item"]:
+            return
+        owners = self.owners(songs)
+        mine = next((it["id"] for it in self.items if it["video"] == row["video"] and it["id"] not in owners), None)
+        if mine:  # already in the playlist, put there by hand or before a restart
+            self.store.set_youtube(sid, item=mine)
+            return
+        try:
+            item = self.insert(row["video"], self.place(sort_key(song), owners, songs))
+        except YouTubeError as e:
+            if e.reason != "videoNotFound":  # deleted, or made private by whoever uploaded it
+                raise
+            self.store.set_youtube(sid, note="unavailable")
+            log(f"youtube: song {sid}'s video can't go in: {e}")
+            return
+        self.store.set_youtube(sid, item=item)
+        log(f"youtube: Day {song['day']} is in the playlist")
+
+    def moved_on(self, sid, row):
+        """Whether the page changed the song's video while YouTube was being asked about the old one:
+        then what came back is about a video no longer wanted, and the next pass starts again."""
+        now = self.store.youtube_row(sid)
+        if now is None:
+            return "at" in row  # it had a row, and the song has gone since
+        return any(now[k] != row[k] for k in YT_FIELDS)
+
+    def reorder(self, songs):
+        """Moves the videos whose songs' days changed, as few as it can: those outside the longest run
+        already in order."""
+        if not self.manual_sort:
+            return
+        owners = self.owners(songs)
+        ours = [it for it in self.items if it["id"] in owners]
+        keys = [sort_key(songs[owners[it["id"]]]) for it in ours]
+        kept = longest_rising(keys)
+        settled = {ours[i]["id"] for i in kept}
+        for i in sorted((i for i in range(len(ours)) if i not in kept), key=lambda i: keys[i]):
+            it, key = ours[i], keys[i]
+            rest = [x for x in self.items if x["id"] != it["id"]]
+            at = self.place(key, {k: v for k, v in owners.items() if k in settled}, songs, rest)
+            at = len(rest) if at is None else at
+            self.call("update", "PUT", "playlistItems", {"part": "snippet"}, {"id": it["id"], "snippet": {
+                "playlistId": self.playlist, "position": at, "resourceId": {"kind": "youtube#video", "videoId": it["video"]}}})
+            rest.insert(at, it)
+            self.items = rest
+            settled.add(it["id"])
+
+    def once(self):
+        """One pass over every song; returns how long to wait before the next."""
+        try:
+            self.sync()
+        except OutOfQuota:
+            self.count()
+            self.note("quota")  # the rest goes in after midnight Pacific time
+            return self.until_reset()
+        except YouTubeError as e:
+            self.count()
+            if e.reason == "signin":
+                self.note("signin", "the sign-in no longer works; run youtube-login again")
+                return 3600
+            if e.reason == "playlistNotFound":
+                self.note("noplaylist", "the playlist is gone; run youtube-login again to choose or make one")
+                return 3600
+            self.note("unreachable" if e.reason == "unreachable" else "error", str(e))
+            return YT_RETRY_S
+        self.count()
+        self.note("ok")
+        return YT_CHECK_S
+
+    def sync(self):
+        songs = {s["id"]: s for s in self.store.songs() if s["title"].strip()}
+        if self.items is None or time.monotonic() - self.read_at > YT_CHECK_S:
+            self.read()
+        for sid, row in self.store.youtube().items():
+            if sid not in songs:  # the song's gone: so is its video
+                if row["item"]:
+                    self.remove(row["item"])
+                self.store.drop_youtube(sid)
+        for song in sorted(songs.values(), key=sort_key, reverse=True):
+            self.settle(song, songs)
+        self.reorder(songs)
+
+    def count(self):
+        songs = {s["id"] for s in self.store.songs() if s["title"].strip()}
+        self.status["inList"] = sum(1 for sid, row in self.store.youtube().items() if row["item"] and sid in songs)
+        self.status["songs"] = len(songs)
+
+    def run(self):
+        while True:
+            try:
+                wait = self.once()
+            except Exception as e:  # noqa: BLE001 - like the bots, it outlives anything one pass does
+                self.note("error", f"{type(e).__name__}: {e}")
+                wait = YT_RETRY_S
+            self.store.dirty.wait(wait)  # a song added, changed or deleted wakes it at once
+            self.store.dirty.clear()
+
+
+def sort_key(song):
+    return (song["day"], song["id"])
+
+
+def longest_rising(keys):
+    """The indexes of a longest strictly rising run through [keys] (not necessarily adjacent)."""
+    best, back = [1] * len(keys), [-1] * len(keys)
+    for i in range(len(keys)):
+        for j in range(i):
+            if keys[j] < keys[i] and best[j] + 1 > best[i]:
+                best[i], back[i] = best[j] + 1, j
+    if not keys:
+        return set()
+    i = max(range(len(keys)), key=lambda k: best[k])
+    out = set()
+    while i != -1:
+        out.add(i)
+        i = back[i]
+    return out
+
+
+def youtube_view(row):
+    """A song's video as the page shows it."""
+    return {"video": row["video"], "name": row["name"], "channel": row["channel"], "manual": bool(row["manual"]),
+            "skip": bool(row["skip"]), "note": row["note"], "inList": bool(row["item"]), "searched": bool(row["query"])}
+
+
+def start_youtube(store, conf):
+    """The playlist's keeper, in a thread, when bot.json has a "youtube" sign-in. None when it hasn't."""
+    section = conf.get("youtube") if isinstance(conf.get("youtube"), dict) else {}
+    if not section:
+        return None
+    need = ("client_id", "client_secret", "refresh_token", "playlist")
+    if not all(isinstance(section.get(k), str) and section[k] for k in need) or not YT_LIST_ID.fullmatch(section["playlist"]):
+        log('youtube: "youtube" in bot.json is missing part of its sign-in; run youtube-login')
+        return None
+    keeper = Playlist(store, YouTubeApi(section["client_id"], section["client_secret"], section["refresh_token"]),
+                      section["playlist"])
+    threading.Thread(target=keeper.run, daemon=True).start()
+    return keeper
+
+
+def youtube_login(config_path, ask=input, secret=getpass.getpass, say=print, http=http_json, sleep=time.sleep):
+    """Signs the server in to the owner's YouTube account with a code typed at google.com/device, and
+    picks the playlist: one already there, by its link, or a new one. Writes it all under "youtube"
+    in bot.json, keeping the bots'."""
+    path = os.path.expanduser(config_path)
+    conf = read_config(path)
+    old = conf.get("youtube") if isinstance(conf.get("youtube"), dict) else {}
+    client_id = ask("OAuth client ID" + (" (Enter keeps the one there)" if old.get("client_id") else "") + ": ").strip() \
+        or str(old.get("client_id") or "")
+    client_secret = secret("Client secret" + (" (Enter keeps the one there)" if old.get("client_secret") else "") + ": ").strip() \
+        or str(old.get("client_secret") or "")
+    if not client_id or not client_secret:
+        raise SystemExit("No client ID or secret; nothing was written.")
+    status, doc = http("POST", YT_DEVICE_URL, form={"client_id": client_id, "scope": YT_SCOPE})
+    if status != 200 or not doc.get("device_code"):
+        said = doc.get("error_description") or doc.get("error") or "no answer"
+        raise SystemExit(f"Google didn't give a code: {said}. The client must be of the kind "
+                         '"TVs and Limited Input devices", in a project with the YouTube Data API v3 on.')
+    say(f"On any phone or computer, open {doc.get('verification_url') or 'https://www.google.com/device'}, "
+        f"type {doc.get('user_code')}, and allow it with the YouTube account the playlist is for.")
+    wait = int_or(str(doc.get("interval", "")), 5)
+    deadline = time.monotonic() + int_or(str(doc.get("expires_in", "")), 1800)
+    while True:
+        if time.monotonic() > deadline:
+            raise SystemExit("The code ran out before it was typed; nothing was written. Run it again.")
+        sleep(wait)
+        status, token = http("POST", YT_TOKEN_URL, form={
+            "client_id": client_id, "client_secret": client_secret, "device_code": doc["device_code"],
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        if status == 200 and token.get("refresh_token"):
+            break
+        error = token.get("error")
+        if error == "authorization_pending" or not status:
+            continue
+        if error == "slow_down":
+            wait += 5
+            continue
+        raise SystemExit(f"Not signed in ({error or status}): {token.get('error_description') or 'refused'}. Nothing was written.")
+    api = YouTubeApi(client_id, client_secret, token["refresh_token"], http=http)
+    api.access, api.expires = token.get("access_token"), time.monotonic() + 3000
+    link = ask("The playlist to keep: its link, or Enter to make a new one: ").strip()
+    if link:
+        chosen = playlist_id(link)
+        if not chosen:
+            raise SystemExit("That isn't a playlist link; nothing was written.")
+        mine = api.request("GET", "channels", {"part": "id", "mine": "true"}).get("items") or [{}]
+        found = api.request("GET", "playlists", {"part": "snippet", "id": chosen}).get("items") or []
+        if not found:
+            raise SystemExit("YouTube has no such playlist; nothing was written.")
+        if (found[0].get("snippet") or {}).get("channelId") != mine[0].get("id"):
+            raise SystemExit("That playlist isn't on the account you signed in with; nothing was written.")
+        title = (found[0].get("snippet") or {}).get("title") or chosen
+    else:
+        title = ask(f"Its name (Enter for \"{YT_DEFAULT_TITLE}\"): ").strip()[:150] or YT_DEFAULT_TITLE
+        privacy = ask("private, unlisted or public (Enter for private): ").strip().lower() or "private"
+        if privacy not in ("private", "unlisted", "public"):
+            raise SystemExit("That's none of private, unlisted or public; nothing was written.")
+        made = api.request("POST", "playlists", {"part": "snippet,status"},
+                           {"snippet": {"title": title}, "status": {"privacyStatus": privacy}})
+        chosen = str(made.get("id") or "")
+        if not YT_LIST_ID.fullmatch(chosen):
+            raise SystemExit("YouTube made no playlist; nothing was written.")
+    conf = read_config(path)  # as it is now, in case a bot was set meanwhile
+    conf["youtube"] = {"client_id": client_id, "client_secret": client_secret,
+                       "refresh_token": token["refresh_token"], "playlist": chosen}
+    write_config(path, conf)
+    say(f'Written under "youtube" in {config_path}. Restart xrnins and "{title}" fills in: '
+        f"https://www.youtube.com/playlist?list={chosen}")
+
+
 # ---- importing the sheet ---------------------------------------------------------------------------
 
 XLSX = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -2217,9 +2812,15 @@ class Handler(BaseHTTPRequestHandler):
                 if self.app.get("covers"):
                     covers, poller = self.app["covers"]
                     status["covers"] = {"bot": poller.status, "send": covers.status}
+                if self.app.get("youtube"):
+                    status["youtube"] = self.app["youtube"].status
                 return self.send_json(status)
+            keeper = self.app.get("youtube")
             return self.send_json({"genres": GENRES, "colors": GENRE_COLORS, "nextDay": store.next_day(),
-                                   "songs": store.songs(), "holds": store.holds()})
+                                   "songs": store.songs(), "holds": store.holds(),
+                                   "playlist": keeper.playlist if keeper else None,
+                                   "youtube": {str(sid): youtube_view(row) for sid, row in store.youtube().items()}
+                                   if keeper else {}})
         if path.startswith("/api/"):
             return self.send(404, "not found")
         return self.serve_web(path)
@@ -2236,7 +2837,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             cookie = session_cookie(self.app["login"].make_session(user), SESSION_S)
             return self.send(200, '{"ok":true}', "application/json", {"Set-Cookie": cookie})
-        if path not in ("/api/songs", "/api/holds"):
+        tube = re.fullmatch(r"/api/youtube/([0-9]{1,12})", path)
+        if path not in ("/api/songs", "/api/holds") and not tube:
             return self.send(404, "not found")
         if not self.owner():
             return None
@@ -2244,6 +2846,8 @@ class Handler(BaseHTTPRequestHandler):
         if doc is None:
             return None
         store = self.app["store"]
+        if tube:
+            return self.set_video(int(tube.group(1)), doc)
         try:
             if path == "/api/holds":
                 h = clean_hold(doc)
@@ -2289,6 +2893,32 @@ class Handler(BaseHTTPRequestHandler):
         if expect is None:
             return None
         return self.changed(self.app["store"].delete(table, rid, expect), table, rid)
+
+    def set_video(self, sid, doc):
+        """A song's video, set by hand: {"video": "<link>"} puts that one in its place, {"video": ""}
+        goes back to searching, {"skip": true} leaves the song out of the playlist."""
+        store = self.app["store"]
+        if not self.app.get("youtube"):
+            return self.send(409, "no YouTube playlist is set up; run youtube-login")
+        if store.song(sid) is None:
+            return self.send(404, "no such song; it may have been deleted")
+        if not isinstance(doc, dict) or set(doc) - {"video", "skip"} or len(doc) != 1:
+            return self.send(400, 'send one of {"video": "<link>"}, {"video": ""} or {"skip": true}')
+        if "skip" in doc:
+            if doc["skip"] is not True:
+                return self.send(400, "skip must be true")
+            row = store.set_youtube(sid, skip=1, note="")
+        elif not isinstance(doc["video"], str) or len(doc["video"]) > 500:
+            return self.send(400, "video must be a link")
+        elif not doc["video"].strip():
+            row = store.set_youtube(sid, manual=0, query="", skip=0, note="")
+        else:
+            vid = video_id(doc["video"])
+            if not vid:
+                return self.send(400, "that isn't a YouTube video link")
+            row = store.set_youtube(sid, video=vid, name="", channel="", manual=1, skip=0, note="")
+        store.dirty.set()
+        return self.send_json(youtube_view(row))
 
     def changed(self, result, table, rid):
         store = self.app["store"]
@@ -2420,7 +3050,7 @@ def serve(args):
         log(f"no bot token in {args.config}: the page runs, the bot doesn't")
     Handler.app = {"store": store, "login": Login(os.path.expanduser(args.users)), "poller": poller,
                    "covers": start_covers(store, conf, os.path.expanduser(args.data), token),
-                   "web": os.path.expanduser(args.web)}
+                   "youtube": start_youtube(store, conf), "web": os.path.expanduser(args.web)}
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
     log(f"xrnins on http://{args.host}:{args.port}, data in {store.path}")
@@ -2493,6 +3123,13 @@ def main(argv=None):
         a = p.parse_args(argv[1:])
         set_covers_bot(a.config, getpass.getpass("Daily Story Bot token: "), input("Chat id: "))
         print(f'Written under "covers" in {a.config}. Restart xrnins to start the bot.')
+        return
+    if argv[:1] == ["youtube-login"]:
+        p = argparse.ArgumentParser(prog="xrnins.py youtube-login",
+                                    description="signs in to YouTube and picks the playlist the songs go in")
+        p.add_argument("--config", required=True)
+        a = p.parse_args(argv[1:])
+        youtube_login(a.config)
         return
     if argv[:1] == ["covers"]:
         p = argparse.ArgumentParser(prog="xrnins.py covers", description="add covers: Day_<n>.png files, from a zip or a folder")

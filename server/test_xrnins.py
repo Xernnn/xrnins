@@ -1230,6 +1230,427 @@ class Importing(Base):
         self.assertEqual(len(self.store.songs()), 3)
 
 
+# ---- the YouTube playlist -----------------------------------------------------------------------------
+
+PLAYLIST = "PLmadeup0000001"
+
+
+class FakeYouTube:
+    """YouTube's Data API as the playlist's keeper uses it: one playlist in memory, searches answered
+    from a table of made-up videos, and every call written down."""
+
+    def __init__(self):
+        self.items = []  # [{"id", "video"}], in the playlist's order
+        self.results = {}  # what's searched -> [(video, title, channel)], YouTube's order
+        self.videos = {}  # video -> (title, channel), for videos.list
+        self.gone = set()  # videos YouTube no longer has
+        self.fail = {}  # (method, path) -> the YouTubeError it raises
+        self.calls = []
+        self.made = 0
+
+    def request(self, method, path, params=None, body=None):
+        params = params or {}
+        self.calls.append((method, path, params, body))
+        if (method, path) in self.fail:
+            raise self.fail[(method, path)]
+        if (method, path) == ("GET", "playlistItems"):
+            if params["playlistId"] != PLAYLIST:
+                raise x.YouTubeError(404, "playlistNotFound")
+            start = int(params.get("pageToken") or 0)
+            doc = {"items": [{"id": it["id"], "contentDetails": {"videoId": it["video"]}} for it in self.items[start:start + 50]]}
+            if start + 50 < len(self.items):
+                doc["nextPageToken"] = str(start + 50)
+            return doc
+        if (method, path) == ("GET", "search"):
+            return {"items": [{"id": {"kind": "youtube#video", "videoId": v}, "snippet": {"title": t, "channelTitle": c, "liveBroadcastContent": "none"}}
+                              for v, t, c in self.results.get(params["q"], [])]}
+        if (method, path) == ("GET", "videos"):
+            found = self.videos.get(params["id"])
+            return {"items": [{"id": params["id"], "snippet": {"title": found[0], "channelTitle": found[1]}}] if found else []}
+        if (method, path) == ("POST", "playlistItems"):
+            snippet = body["snippet"]
+            video = snippet["resourceId"]["videoId"]
+            if video in self.gone:
+                raise x.YouTubeError(404, "videoNotFound", "Video not found.")
+            self.made += 1
+            item = {"id": f"item{self.made}", "video": video}
+            at = snippet.get("position")
+            self.items.insert(len(self.items) if at is None else at, item)
+            return {"id": item["id"]}
+        if (method, path) == ("DELETE", "playlistItems"):
+            found = [it for it in self.items if it["id"] == params["id"]]
+            if not found:
+                raise x.YouTubeError(404, "playlistItemNotFound")
+            self.items.remove(found[0])
+            return {}
+        if (method, path) == ("PUT", "playlistItems"):
+            found = next(it for it in self.items if it["id"] == body["id"])
+            self.items.remove(found)
+            self.items.insert(body["snippet"]["position"], found)
+            return {"id": found["id"]}
+        raise AssertionError(f"not a call the keeper makes: {method} {path}")
+
+    def order(self):
+        return [it["video"] for it in self.items]
+
+    def count(self, method, path):
+        return sum(1 for m, p, _, _ in self.calls if (m, p) == (method, path))
+
+
+def vid(n):
+    return f"madeup{n:05d}"  # 11 characters, as YouTube's ids are
+
+
+class PlaylistBase(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="xrnins-yt-")
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.store = x.Store(os.path.join(self.folder, "data"))
+        self.addCleanup(self.store.db.close)
+        self.yt = FakeYouTube()
+        self.keeper = x.Playlist(self.store, self.yt, PLAYLIST, zone=datetime.timezone.utc)
+        self.quiet = mock.patch.object(x, "log")
+        self.quiet.start()
+        self.addCleanup(self.quiet.stop)
+
+    def song(self, day, title=None, artist="Alex Example", video=None):
+        """A made-up song whose search finds [video] (vid(day) unless said) as YouTube's top result."""
+        title = title or f"Song {day}"
+        song = self.store.add_song(title, artist, "VPOP", day)
+        self.found(song, video or vid(day))
+        return song
+
+    def found(self, song, video):
+        self.yt.results[x.song_query(song)] = [(video, f"{song['artists']} - {song['title']} (Official Video)", song["artists"])]
+
+    def row(self, song):
+        return self.store.youtube().get(song["id"])
+
+    def next_day(self):
+        self.store.set_meta("yt_quota", json.dumps({"day": "2000-01-01", "used": x.YT_BUDGET}))
+
+
+class PlaylistKeeping(PlaylistBase):
+    def test_every_song_goes_in_in_day_order(self):
+        for day in (3, 1, 2):
+            self.song(day)
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.assertEqual(self.yt.order(), [vid(1), vid(2), vid(3)])
+        self.assertEqual((self.keeper.status["state"], self.keeper.status["inList"], self.keeper.status["songs"]), ("ok", 3, 3))
+        self.assertEqual(self.yt.count("GET", "search"), 3)
+        # A second pass with nothing new reads nothing and spends nothing.
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)
+
+    def test_the_newest_go_in_first_and_the_rest_once_the_quota_comes_back(self):
+        for day in (1, 2, 3, 4):
+            self.song(day)
+        self.keeper.budget = 1 + 2 * 150  # the read, then two songs' search and insert
+        wait = self.keeper.once()
+        self.assertGreater(wait, 60)
+        self.assertEqual(self.keeper.status["state"], "quota")
+        self.assertEqual(self.yt.order(), [vid(3), vid(4)])
+        self.assertEqual(self.keeper.status["inList"], 2)
+        calls = len(self.yt.calls)
+        self.keeper.once()  # woken by a change before midnight: it doesn't even ask
+        self.assertEqual(len(self.yt.calls), calls)
+        self.next_day()
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(2), vid(3), vid(4)])
+
+    def test_youtube_saying_the_quota_is_spent_stops_it_for_the_day(self):
+        self.song(1)
+        self.yt.fail[("GET", "search")] = x.YouTubeError(403, "quotaExceeded", "The request cannot be completed")
+        self.keeper.once()
+        self.assertEqual(self.keeper.status["state"], "quota")
+        self.assertEqual(self.keeper.used(), self.keeper.budget)
+        del self.yt.fail[("GET", "search")]
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)
+
+    def test_a_renamed_song_gets_its_new_video_in_the_same_place(self):
+        songs = [self.song(day) for day in (1, 2, 3)]
+        self.keeper.once()
+        renamed = self.store.update("songs", songs[1]["id"], {"title": "Another Name"})
+        self.found(renamed, vid(99))
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(99), vid(3)])
+        self.assertEqual(self.row(renamed)["name"], "Alex Example - Another Name (Official Video)")
+
+    def test_a_deleted_song_takes_its_video_with_it(self):
+        songs = [self.song(day) for day in (1, 2)]
+        self.keeper.once()
+        self.store.delete("songs", songs[0]["id"])
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(2)])
+        self.assertIsNone(self.row(songs[0]))
+
+    def test_a_song_moved_to_another_day_moves_its_video_and_nothing_else(self):
+        songs = [self.song(day) for day in (1, 2, 3, 4)]
+        self.keeper.once()
+        self.store.update("songs", songs[0]["id"], {"day": 9})
+        self.store.update("songs", songs[3]["id"], {"day": 0})
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(4), vid(2), vid(3), vid(1)])
+        self.assertEqual(self.yt.count("PUT", "playlistItems"), 2)
+        self.assertEqual(self.yt.count("GET", "search"), 4)  # the same songs: nothing searched again
+
+    def test_a_video_taken_out_on_youtube_stays_out_till_the_page_puts_it_back(self):
+        songs = [self.song(day) for day in (1, 2, 3)]
+        self.keeper.once()
+        self.yt.items = [it for it in self.yt.items if it["video"] != vid(2)]
+        self.keeper.items = None  # as when it reads the playlist again, every six hours
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(3)])
+        self.assertTrue(self.row(songs[1])["skip"])
+        self.store.set_youtube(songs[1]["id"], manual=0, query="", skip=0, note="")  # the page's "search again"
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(2), vid(3)])
+
+    def test_leaving_a_song_out_on_the_page_takes_its_video_out(self):
+        songs = [self.song(day) for day in (1, 2)]
+        self.keeper.once()
+        self.store.set_youtube(songs[0]["id"], skip=1)
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(2)])
+
+    def test_a_video_set_by_hand_stays_through_a_rename(self):
+        song = self.song(1)
+        self.keeper.once()
+        self.yt.videos[vid(50)] = ("The Right Upload", "Alex Example")
+        self.store.set_youtube(song["id"], video=vid(50), name="", channel="", manual=1)
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(50)])
+        self.assertEqual(self.row(song)["name"], "The Right Upload")
+        self.store.update("songs", song["id"], {"title": "Renamed"})
+        searches = self.yt.count("GET", "search")
+        self.keeper.once()
+        self.assertEqual((self.yt.order(), self.yt.count("GET", "search")), ([vid(50)], searches))
+
+    def test_a_video_youtube_doesnt_have_is_marked_and_not_tried_again(self):
+        by_hand, found = self.song(1), self.song(2)
+        self.store.set_youtube(by_hand["id"], video=vid(60), manual=1)  # no such video
+        self.yt.gone.add(vid(2))  # deleted since the search
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [])
+        self.assertEqual((self.row(by_hand)["note"], self.row(found)["note"]), ("unavailable", "unavailable"))
+        self.assertEqual(self.keeper.status["state"], "ok")
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)
+        renamed = self.store.update("songs", found["id"], {"title": "Song Two"})  # a found one, renamed: searched again
+        self.found(renamed, vid(22))
+        self.keeper.once()
+        self.assertEqual((self.yt.order(), self.row(renamed)["note"], self.row(by_hand)["note"]), ([vid(22)], "", "unavailable"))
+
+    def test_videos_already_in_the_playlist_are_taken_and_the_rest_left_alone(self):
+        self.yt.items = [{"id": "byhand1", "video": vid(70)}, {"id": "byhand2", "video": vid(2)}]
+        self.song(1)
+        self.song(2)
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(70), vid(1), vid(2)])
+        self.assertEqual(self.yt.count("POST", "playlistItems"), 1)
+
+    def test_a_song_with_no_video_found_isnt_searched_again_till_it_changes(self):
+        song = self.store.add_song("Nothing Like It", "Nobody", "VPOP", 1)
+        self.keeper.once()
+        self.keeper.once()
+        self.assertEqual(self.yt.count("GET", "search"), 1)
+        self.assertEqual((self.row(song)["video"], self.row(song)["query"]), ("", "Nothing Like It Nobody"))
+
+    def test_a_lost_sign_in_and_a_missing_playlist_are_said(self):
+        self.yt.fail[("GET", "playlistItems")] = x.YouTubeError(400, "signin", "Token has been expired or revoked.")
+        self.assertEqual(self.keeper.once(), 3600)
+        self.assertEqual(self.keeper.status["state"], "signin")
+        self.yt.fail[("GET", "playlistItems")] = x.YouTubeError(404, "playlistNotFound")
+        self.keeper.once()
+        self.assertEqual(self.keeper.status["state"], "noplaylist")
+        self.yt.fail[("GET", "playlistItems")] = x.YouTubeError(0, "unreachable", "timed out")
+        self.assertEqual(self.keeper.once(), x.YT_RETRY_S)
+        self.assertEqual(self.keeper.status["state"], "unreachable")
+
+    def test_a_playlist_sorted_on_youtube_still_gets_every_song(self):
+        self.song(1)
+        self.keeper.once()
+        self.song(2)
+        real = self.yt.request
+
+        def unsorted(method, path, params=None, body=None):
+            if method == "POST" and "position" in body["snippet"]:
+                raise x.YouTubeError(400, "manualSortRequired")
+            return real(method, path, params, body)
+        self.yt.request = unsorted
+        self.store.add_song("Song 0", "Alex Example", "VPOP", 0)
+        self.found(self.store.songs()[-1], vid(0))
+        self.keeper.once()
+        self.assertEqual(sorted(self.yt.order()), [vid(0), vid(1), vid(2)])
+        self.assertEqual(self.keeper.status["state"], "ok")
+
+    def test_a_video_set_on_the_page_during_a_search_isnt_overwritten_by_it(self):
+        song = self.song(1)
+        real = self.yt.request
+
+        def slow(method, path, params=None, body=None):
+            if path == "search":  # the owner pastes a link while YouTube is being asked
+                self.store.set_youtube(song["id"], video=vid(80), name="", channel="", manual=1, skip=0, note="")
+            return real(method, path, params, body)
+        self.yt.request = slow
+        self.yt.videos[vid(80)] = ("Pasted", "Alex Example")
+        self.keeper.once()
+        self.assertEqual(self.row(song)["video"], vid(80))
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(80)])
+
+    def test_songs_changing_wake_it_and_holds_dont(self):
+        song = self.store.add_song("Wake", "Alex Example", "VPOP", 1)
+        for change in (lambda: self.store.update("songs", song["id"], {"title": "Woken"}),
+                       lambda: self.store.delete("songs", song["id"])):
+            self.assertTrue(self.store.dirty.is_set())
+            self.store.dirty.clear()
+            change()
+        self.assertTrue(self.store.dirty.is_set())
+        self.store.dirty.clear()
+        hold = self.store.add_hold("Later", "", "")
+        self.store.update("holds", hold["id"], {"title": "Much later", "artists": "", "note": ""})
+        self.assertFalse(self.store.dirty.is_set())
+
+
+class PickingTheVideo(unittest.TestCase):
+    def pick(self, song, results):
+        best = max(enumerate(results), key=lambda r: x.video_score(song, r[0], *r[1]))
+        return best[1][0]
+
+    def test_the_song_over_its_covers_karaoke_and_remixes(self):
+        song = {"title": "Đêm Trăng", "artists": "Ca Sĩ Mẫu", "genre": "VPOP"}
+        results = [("Đêm Trăng - Cover by Someone Else", "Someone Else"), ("Karaoke Đêm Trăng Tone Nữ", "KTV Mẫu"),
+                   ("Đêm Trăng (Lofi Remix)", "Chill Mẫu"), ("Đêm Trăng", "Ca Sĩ Mẫu - Topic"), ("Đêm Trăng | Ca Sĩ Mẫu | Official MV", "Ca Sĩ Mẫu")]
+        self.assertIn(self.pick(song, results), ("Đêm Trăng", "Đêm Trăng | Ca Sĩ Mẫu | Official MV"))
+
+    def test_a_word_in_the_songs_own_title_isnt_held_against_it(self):
+        song = {"title": "Live Forever", "artists": "Made Up Band", "genre": "USUK"}
+        self.assertEqual(self.pick(song, [("Some Other Song", "Made Up Band"), ("Made Up Band - Live Forever", "MadeUpBandVEVO")]),
+                         "Made Up Band - Live Forever")
+        piece = {"title": "Field Theme", "artists": "Game Composer", "genre": "INST"}
+        self.assertEqual(self.pick(piece, [("Field Theme (Instrumental)", "Game Composer"), ("Field Theme Piano Cover", "Fan")]),
+                         "Field Theme (Instrumental)")
+
+    def test_japanese_titles_match_inside_their_brackets(self):
+        song = {"title": "夜の歌", "artists": "Made Up Unit", "genre": "JPOP"}
+        self.assertEqual(self.pick(song, [("【歌ってみた】夜の歌 cover", "Fan"), ("Made Up Unit「夜の歌」Official Music Video", "Made Up Unit")]),
+                         "Made Up Unit「夜の歌」Official Music Video")
+
+    def test_links_of_every_kind_name_their_video(self):
+        for link in ("madeup00001", "https://www.youtube.com/watch?v=madeup00001", "https://youtu.be/madeup00001?si=x",
+                     "https://music.youtube.com/watch?v=madeup00001&list=PLmadeup0000001", "youtube.com/shorts/madeup00001",
+                     " https://m.youtube.com/watch?feature=share&v=madeup00001 "):
+            self.assertEqual(x.video_id(link), "madeup00001", link)
+        for link in ("", "https://www.youtube.com/watch?v=short", "https://example.com/", "madeup000012"):
+            self.assertIsNone(x.video_id(link), link)
+        self.assertEqual(x.playlist_id("https://www.youtube.com/playlist?list=PLmadeup0000001"), PLAYLIST)
+        self.assertEqual(x.playlist_id(PLAYLIST), PLAYLIST)
+        self.assertIsNone(x.playlist_id("https://www.youtube.com/watch?v=madeup00001"))
+
+
+class FakeGoogle:
+    """Google's sign-in and API over HTTP, as http_json sees them: answers queued per URL."""
+
+    def __init__(self):
+        self.answers = {}
+        self.calls = []
+
+    def queue(self, url, *answers):
+        self.answers.setdefault(url, []).extend(answers)
+
+    def __call__(self, method, url, form=None, body=None, headers=None, timeout=30):
+        self.calls.append((method, url, form, body, headers))
+        base = url.partition("?")[0]
+        queue = self.answers.get(base) or []
+        if not queue:
+            raise AssertionError(f"nothing queued for {method} {base}")
+        return queue.pop(0)
+
+
+class YouTubeSigningIn(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="xrnins-ytlogin-")
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.config = os.path.join(self.folder, "bot.json")
+        x.write_config(self.config, {"token": "song-token", "chat": CHAT, "covers": {"token": "cover-token", "chat": CHAT}})
+        self.google = FakeGoogle()
+        self.said = []
+
+    def login(self, answers, secret="made-up-secret"):
+        replies = list(answers)
+        x.youtube_login(self.config, ask=lambda _: replies.pop(0), secret=lambda _: secret,
+                        say=self.said.append, http=self.google, sleep=lambda _: None)
+
+    def signed_in(self):
+        self.google.queue(x.YT_DEVICE_URL, (200, {"device_code": "dev", "user_code": "ABC-DEF", "verification_url": "https://www.google.com/device",
+                                                  "interval": 5, "expires_in": 1800}))
+        self.google.queue(x.YT_TOKEN_URL, (428, {"error": "authorization_pending"}), (403, {"error": "slow_down"}),
+                          (200, {"access_token": "at", "refresh_token": "rt", "expires_in": 3599}))
+
+    def test_it_makes_a_playlist_and_keeps_the_bots(self):
+        self.signed_in()
+        self.google.queue(f"{x.YT_API}/playlists", (200, {"id": PLAYLIST}))
+        self.login(["made-up-client.apps.googleusercontent.com", "", "", "unlisted"])
+        self.assertIn("ABC-DEF", self.said[0])
+        conf = x.read_config(self.config)
+        self.assertEqual(conf["youtube"], {"client_id": "made-up-client.apps.googleusercontent.com", "client_secret": "made-up-secret",
+                                           "refresh_token": "rt", "playlist": PLAYLIST})
+        self.assertEqual((conf["token"], conf["covers"]["token"]), ("song-token", "cover-token"))
+        self.assertEqual(os.stat(self.config).st_mode & 0o777, 0o600)
+        made = self.google.calls[-1][3]
+        self.assertEqual((made["snippet"]["title"], made["status"]["privacyStatus"]), (x.YT_DEFAULT_TITLE, "unlisted"))
+
+    def test_a_playlist_on_another_account_writes_nothing(self):
+        self.signed_in()
+        self.google.queue(f"{x.YT_API}/channels", (200, {"items": [{"id": "UCmine"}]}))
+        self.google.queue(f"{x.YT_API}/playlists", (200, {"items": [{"id": PLAYLIST, "snippet": {"channelId": "UCtheirs"}}]}))
+        with self.assertRaises(SystemExit):
+            self.login(["made-up-client", f"https://www.youtube.com/playlist?list={PLAYLIST}"])
+        self.assertNotIn("youtube", x.read_config(self.config))
+
+    def test_a_refusal_or_the_wrong_kind_of_client_writes_nothing(self):
+        self.google.queue(x.YT_DEVICE_URL, (401, {"error": "invalid_client"}))
+        with self.assertRaises(SystemExit) as caught:
+            self.login(["made-up-client"])
+        self.assertIn("TVs and Limited Input devices", str(caught.exception))
+        self.signed_in()
+        self.google.answers[x.YT_TOKEN_URL] = [(403, {"error": "access_denied"})]
+        with self.assertRaises(SystemExit):
+            self.login(["made-up-client"])
+        self.assertNotIn("youtube", x.read_config(self.config))
+
+    def test_the_api_renews_its_token_and_names_the_refusal(self):
+        api = x.YouTubeApi("cid", "secret", "rt", http=self.google)
+        self.google.queue(x.YT_TOKEN_URL, (200, {"access_token": "one", "expires_in": 3599}), (200, {"access_token": "two", "expires_in": 3599}))
+        self.google.queue(f"{x.YT_API}/search", (401, {}), (200, {"items": []}),
+                          (403, {"error": {"errors": [{"reason": "quotaExceeded"}], "message": "over"}}))
+        self.assertEqual(api.request("GET", "search", {"q": "a"}), {"items": []})
+        self.assertEqual(self.google.calls[-1][4]["Authorization"], "Bearer two")
+        with self.assertRaises(x.YouTubeError) as caught:
+            api.request("GET", "search", {"q": "b"})
+        self.assertTrue(caught.exception.quota)
+        self.google.queue(x.YT_TOKEN_URL, (400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}))
+        api.access = None
+        with self.assertRaises(x.YouTubeError) as caught:
+            api.request("GET", "search", {"q": "c"})
+        self.assertEqual(caught.exception.reason, "signin")
+
+    def test_the_server_starts_it_only_with_a_whole_sign_in(self):
+        store = x.Store(os.path.join(self.folder, "data"))
+        self.addCleanup(store.db.close)
+        with mock.patch.object(x, "log"), mock.patch.object(x.threading, "Thread") as thread:
+            self.assertIsNone(x.start_youtube(store, {}))
+            self.assertIsNone(x.start_youtube(store, {"youtube": {"client_id": "c", "playlist": PLAYLIST}}))
+            keeper = x.start_youtube(store, {"youtube": {"client_id": "c", "client_secret": "s", "refresh_token": "r", "playlist": PLAYLIST}})
+        self.assertEqual(keeper.playlist, PLAYLIST)
+        self.assertEqual(thread.call_count, 1)
+
+
 class Version(unittest.TestCase):
     """xrnins had no version until 1.0.0: one constant, said by the README and `--version`."""
 
@@ -1687,6 +2108,30 @@ class Page(unittest.TestCase):
         code, doc = self.call("GET", "/api/status")
         self.assertEqual((code, doc["state"]), (200, "off"))
         self.assertEqual((doc["covers"]["send"]["state"], doc["covers"]["bot"]["state"]), ("missing", "starting"))
+
+    def test_a_songs_video_is_set_by_hand_left_out_or_searched_again(self):
+        song = self.store.add_song("Hand Picked", "Alex Example", "VPOP", 3)
+        self.assertEqual(self.call("POST", f"/api/youtube/{song['id']}", {"video": "https://youtu.be/madeup00001"})[0], 409)
+        status, doc = self.call("GET", "/api/data")
+        self.assertEqual((doc["playlist"], doc["youtube"]), (None, {}))
+        keeper = x.Playlist(self.store, FakeYouTube(), PLAYLIST, zone=datetime.timezone.utc)
+        x.Handler.app["youtube"] = keeper
+        self.addCleanup(x.Handler.app.pop, "youtube")
+        self.store.dirty.clear()
+        status, row = self.call("POST", f"/xrnins/api/youtube/{song['id']}", {"video": "https://youtu.be/madeup00001?si=x"})
+        self.assertEqual((status, row["video"], row["manual"], row["inList"]), (200, "madeup00001", True, False))
+        self.assertTrue(self.store.dirty.is_set())
+        status, doc = self.call("GET", "/api/data")
+        self.assertEqual((doc["playlist"], doc["youtube"][str(song["id"])]["video"]), (PLAYLIST, "madeup00001"))
+        self.assertTrue(self.call("POST", f"/api/youtube/{song['id']}", {"skip": True})[1]["skip"])
+        row = self.call("POST", f"/api/youtube/{song['id']}", {"video": ""})[1]
+        self.assertEqual((row["manual"], row["skip"], row["searched"]), (False, False, False))
+        for bad in ({"video": "https://example.com/watch"}, {"skip": False}, {"video": 5}, {"video": "", "skip": True}, {}):
+            self.assertEqual(self.call("POST", f"/api/youtube/{song['id']}", bad)[0], 400, bad)
+        self.assertEqual(self.call("POST", "/api/youtube/999999", {"skip": True})[0], 404)
+        self.assertEqual(self.call("POST", f"/api/youtube/{song['id']}", {"skip": True}, user="guest")[0], 403)
+        keeper.status["state"] = "quota"
+        self.assertEqual(self.call("GET", "/api/status")[1]["youtube"]["state"], "quota")
 
     def test_the_page_and_nothing_outside_web(self):
         self.assertEqual(self.call("GET", "/xrnins/", user=None)[0], 200)
