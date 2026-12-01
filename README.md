@@ -180,9 +180,11 @@ It needs a Google Cloud project of your own, which takes ten minutes once:
 1. At <https://console.cloud.google.com>, make a project (any name), and under **APIs & Services →
    Library** turn on **YouTube Data API v3**.
 2. Under **Google Auth Platform**: in **Branding**, give the app a name (without "YouTube" or
-   "Google" in it) and your address as the support and developer contact, and leave the logo and
-   the app domain empty: a logo makes Google insist on reviewing the app. In **Audience**, choose
-   **External**, then **Publish app** so it's *In production*. (Left in
+   "Google" in it) and your address as the support and developer contact. Google wants a home
+   page, a privacy policy and terms on an authorized domain; this repo's `gh-pages` branch has
+   them at <https://xernnn.github.io/xrnins/> (`privacy.html`, `terms.html`), so the authorized
+   domain is `xernnn.github.io`. Leave the logo empty: a logo makes Google insist on reviewing the
+   app. In **Audience**, choose **External**, then **Publish app** so it's *In production*. (Left in
    *Testing*, the sign-in ends after 7 days.) Google doesn't need to review an app only you use:
    when you sign in it says the app isn't verified, and **Advanced → Go to …** carries on.
 3. In **Clients**, make a client of the type **TVs and Limited Input devices**, and keep its client
