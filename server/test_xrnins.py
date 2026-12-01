@@ -1604,6 +1604,30 @@ class PlaylistKeeping(PlaylistBase):
         self.assertEqual(self.yt.order(), [vid(99), vid(2)])
         self.assertFalse(self.row(renamed)["skip"])
 
+    def test_a_video_that_may_have_gone_in_is_looked_for_before_it_goes_in_again(self):
+        # YouTube answered an insert with a 5xx, or not at all, having made it. The next pass went
+        # by the playlist as last read, didn't see the video, and put it in a second time; the first
+        # copy, no song's, then stayed for good as one put there by hand.
+        for failure in (x.YouTubeError(503, "backendError"), x.YouTubeError(0, "unreachable", "TimeoutError: timed out")):
+            with self.subTest(failure=str(failure)):
+                self.setUp()
+                song = self.song(1)
+                real = self.yt.request
+
+                def made_then_failed(method, path, params=None, body=None):
+                    answer = real(method, path, params, body)
+                    if method == "POST":
+                        self.yt.request = real
+                        raise failure
+                    return answer
+                self.yt.request = made_then_failed
+                self.keeper.once()
+                self.assertEqual(self.yt.order(), [vid(1)])
+                self.keeper.once()
+                self.assertEqual(self.yt.order(), [vid(1)])
+                self.assertEqual(self.row(song)["item"], self.yt.items[0]["id"])
+                self.assertEqual(self.keeper.status["state"], "ok")
+
     def test_a_playlist_sorted_on_youtube_still_gets_every_song(self):
         self.song(1)
         self.keeper.once()
