@@ -192,7 +192,7 @@ It needs a Google Cloud project of your own, which takes ten minutes once:
 
    ```sh
    ssh -t homeserver 'python ~/xrnins/xrnins.py youtube-login --config ~/.config/xrnins/bot.json'
-   ssh homeserver 'sv restart xrnins'
+   ssh homeserver 'SVDIR=$PREFIX/var/service sv restart xrnins'
    ```
 
 The log says how it goes, on `youtube:` lines (`youtube: Day 307 is in the playlist`,
