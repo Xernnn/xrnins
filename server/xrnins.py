@@ -10,8 +10,10 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
     POST   /session                 with Basic auth: sets the shared sign-in cookie (a device
                                     token can't)
     DELETE /session                 signs this browser out, and ends its cookie on every server
-    GET    /api/data                every song and OnHold entry, the genres and their colours
-    GET    /api/status              whether the bot is reaching Telegram
+    GET    /api/data                every song and OnHold entry, the genres and their colours, and
+                                    each song's video once a playlist is set up
+    GET    /api/status              whether each bot is reaching Telegram, the last cover sent and the
+                                    days of covers after it, and how the YouTube playlist is doing
     POST   /api/songs               {title, artists, genre, day?, fromHold?}: day defaults to the next
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
     DELETE /api/songs/<id>          needs If-Match: "<updated>"
