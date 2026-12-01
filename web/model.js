@@ -97,3 +97,61 @@ export function botLabel(status) {
   if (!words) return null;
   return BOT_SAYS_WHY.includes(status.state) && status.error ? `${words}: ${status.error}` : words;
 }
+
+// ---- the YouTube playlist ----
+
+// The video a YouTube link names (youtu.be, watch?v=, Shorts, YouTube Music), or null: as the server reads it.
+export function videoOf(link) {
+  const text = String(link || '').trim();
+  if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
+  const m = text.match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
+  return m ? m[1] : null;
+}
+
+export const watchLink = (video) => `https://www.youtube.com/watch?v=${video}`;
+
+// The mark beside a song for its video: in the playlist, found and on its way, left out, unavailable,
+// or nothing found. Null before it's been looked for.
+export function tubeMark(tube) {
+  if (!tube) return null;
+  if (tube.skip) return { mark: '–', state: 'out', label: 'Not in playlist' };
+  if (tube.note) return { mark: '!', state: 'bad', label: 'Video unavailable' };
+  if (tube.video) {
+    const label = [tube.name, tube.channel].filter(Boolean).join(' · ') || tube.video;
+    return tube.inList ? { mark: '▶', state: 'in', label } : { mark: '▷', state: 'next', label };
+  }
+  return tube.searched ? { mark: '?', state: 'none', label: 'No video found' } : null;
+}
+
+// What saving a song's form asks of its video, from what the form shows: null when nothing changed.
+// [link] is the YouTube field, [out] the "Not in playlist" box.
+export function tubeChange(tube, link, out) {
+  const was = tube || {};
+  if (out) return was.skip ? null : { skip: true };
+  const typed = String(link || '').trim();
+  if (was.skip) return { video: typed };
+  if (!typed) return was.video ? { video: '' } : null;
+  return videoOf(typed) === was.video ? null : { video: typed };
+}
+
+// "Playlist 120/313": the songs whose videos are in the playlist, of the songs.
+export function playlistCount(data) {
+  const songs = data.songs.filter((s) => s.title.trim());
+  const listed = songs.filter((s) => data.youtube[s.id] && data.youtube[s.id].inList).length;
+  return `Playlist ${listed}/${songs.length}`;
+}
+
+// What the banner says about the playlist, from /api/status, or null when it's working (or waiting for
+// the next day's quota, which is how a long list goes in).
+const TUBE_WORDS = {
+  signin: 'YouTube: signed out (run youtube-login)',
+  noplaylist: 'YouTube: the playlist is gone (run youtube-login)',
+  unreachable: "YouTube: can't reach it",
+  error: 'YouTube error',
+};
+
+export function tubeLabel(status) {
+  const words = TUBE_WORDS[status && status.state];
+  if (!words) return null;
+  return status.state === 'error' && status.error ? `${words}: ${status.error}` : words;
+}
