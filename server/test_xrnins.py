@@ -1622,6 +1622,34 @@ class PlaylistKeeping(PlaylistBase):
         self.keeper.once()
         self.assertEqual((self.yt.order(), self.yt.count("GET", "search")), ([vid(1)], 1))
 
+    def test_a_youtube_that_stays_busy_is_asked_less_and_less_often(self):
+        self.song(1)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        waits = [self.keeper.once() for _ in range(6)]
+        self.assertEqual(waits, [x.YT_BUSY_S, 2 * x.YT_BUSY_S, 4 * x.YT_BUSY_S, 8 * x.YT_BUSY_S, x.YT_BUSY_MAX_S, x.YT_BUSY_MAX_S])
+        del self.yt.fail[("POST", "playlistItems")]
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.song(2)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        self.assertEqual(self.keeper.once(), x.YT_BUSY_S)  # busy again after a good pass: from the start
+
+    def test_a_busy_day_leaves_most_of_the_days_units(self):
+        # Each busy pass tried the change 3 times (150 units) and came back in 5 minutes: busy for
+        # 5 hours, the day's 9,000 were gone, and that day's new song waited for the next.
+        self.song(1)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        waited = 0
+        while waited < 86400:
+            waited += self.keeper.once()
+            self.assertEqual(self.keeper.status["state"], "busy")
+        self.assertLessEqual(self.keeper.used(), x.YT_BUSY_BUDGET + 100 + 24 * 50 + 1)
+        posts = self.yt.count("POST", "playlistItems")
+        self.keeper.once()
+        self.assertEqual(self.yt.count("POST", "playlistItems"), posts + 1)  # past the busy budget: once a pass
+        del self.yt.fail[("POST", "playlistItems")]
+        self.keeper.once()
+        self.assertEqual((self.yt.order(), self.keeper.status["state"]), ([vid(1)], "ok"))
+
     def test_a_server_error_on_a_change_isnt_sent_twice(self):
         # After a 5xx the change may have been made: sending it again could put the video in twice.
         self.song(1)
