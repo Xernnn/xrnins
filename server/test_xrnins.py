@@ -8,10 +8,12 @@ import datetime
 import email.parser
 import email.policy
 import hashlib
+import html
 import http.client
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +63,20 @@ class FakeTelegram:
 
     def toasts(self):
         return [p["text"] for m, p in self.calls if m == "answerCallbackQuery"]
+
+
+class CutShort:
+    """What urlopen gives back when the connection drops part way through the answer."""
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        raise http.client.IncompleteRead(b'{"ok": tr', 90)
 
 
 class Base(unittest.TestCase):
@@ -231,6 +247,32 @@ class TelegramAnswers(unittest.TestCase):
         # The poller notes it once per change; logging every 30 s retry would bury everything else.
         self.assertEqual(self.refusal("getUpdates")[1], [])
 
+    def test_an_answer_cut_short_is_no_answer(self):
+        # A connection dropped part way through Telegram's answer raised http.client's
+        # IncompleteRead, which isn't an OSError, so nothing caught it: a reply to a song ended as
+        # "❌ CRASH LOG" in the chat, and a poll as the bot's "error" state.
+        with mock.patch.object(x.urllib.request, "urlopen", return_value=CutShort()), mock.patch.object(x, "log") as logged:
+            self.assertIsNone(x.Telegram("123:abc").call("sendMessage", {"chat_id": 1, "text": "hi"}))
+        self.assertEqual([c.args[0] for c in logged.call_args_list],
+                         ["telegram sendMessage: IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)"])
+
+    def test_the_token_never_reaches_the_log_or_the_status(self):
+        # http.client refuses a URL with a space in it and says the URL in its refusal, token and
+        # all; the poller wrote that to the log and to /api/status, which the page shows.
+        folder = tempfile.mkdtemp(prefix="xrnins-")
+        self.addCleanup(shutil.rmtree, folder)
+        store = x.Store(folder)
+        self.addCleanup(store.db.close)
+        tg = x.Telegram("123:abc def")
+        tg.base = "http://127.0.0.1:9"  # never reached: the URL is refused before anything connects
+        with mock.patch.object(x, "log") as logged:
+            poller = x.Poller(store, x.Bot(store, tg, CHAT))
+            self.assertEqual(poller.once(), 15)
+        said = json.dumps([c.args[0] for c in logged.call_args_list] + [poller.status])
+        self.assertIn("InvalidURL", said)
+        self.assertNotIn("abc def", said)
+        self.assertEqual(poller.status["state"], "unreachable")
+
 
 class Holding(Base):
     def test_hold_then_add_it_and_clear_only_the_closest_hold(self):
@@ -310,6 +352,21 @@ class Searching(Base):
         with mock.patch.object(x, "now_ms", return_value=x.now_ms() + (x.SEARCH_KEEP_S + 5) * 1000):
             self.tap(turn)
         self.assertIn("đã hết hạn", self.tg.last_text())
+
+    def test_every_answer_fits_in_one_telegram_message(self):
+        # Telegram refuses a message over 4,096 characters, and the chat hears nothing. The OnHold
+        # list cut each note to 100; the search listed them whole, five a page, each up to 1,000.
+        for i in range(5):
+            self.store.add_hold(f"Paper Lanterns {i + 1}", "Alex Example", "n" * x.MAX_NOTE)
+        self.say("/search paper lanterns")
+        shown = html.unescape(re.sub(r"<[^>]+>", "", self.tg.last_text()))
+        self.assertIn("Paper Lanterns 1", shown)
+        self.assertLessEqual(len(shown), 4096)
+        # The longest search a message can hold, which finds nothing, said back whole.
+        self.say("/search " + "q" * (4096 - len("/search ")))
+        shown = html.unescape(re.sub(r"<[^>]+>", "", self.tg.last_text()))
+        self.assertIn("Không tìm thấy", shown)
+        self.assertLessEqual(len(shown), 4096)
 
 
 class Stats(Base):
@@ -1521,6 +1578,56 @@ class PlaylistKeeping(PlaylistBase):
         self.keeper.once()
         self.assertEqual(self.yt.count("GET", "search"), 1 + x.YT_TRIES)  # a read is safe to repeat
 
+    def test_a_video_whose_removal_may_have_gone_through_isnt_taken_for_one_taken_out_on_youtube(self):
+        # A renamed song's old video comes out before its new one goes in. YouTube answered that
+        # removal with a 5xx, having made it, and the playlist was read again before the removal
+        # was tried once more (the day's units ran out first, and a playlist is read again after
+        # 6 hours): the old video's absence was taken for the owner taking it out, so the song
+        # stayed out of the playlist for good.
+        songs = [self.song(day) for day in (1, 2)]
+        self.keeper.once()
+        renamed = self.store.update("songs", songs[0]["id"], {"title": "Another Name"})
+        self.found(renamed, vid(99))
+        real = self.yt.request
+
+        def made_then_failed(method, path, params=None, body=None):
+            answer = real(method, path, params, body)
+            if method == "DELETE":
+                self.yt.request = real
+                raise x.YouTubeError(503, "backendError")
+            return answer
+        self.yt.request = made_then_failed
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(2)])
+        self.keeper.read_at -= x.YT_CHECK_S + 1  # the next pass comes after the quota's night
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(99), vid(2)])
+        self.assertFalse(self.row(renamed)["skip"])
+
+    def test_a_video_that_may_have_gone_in_is_looked_for_before_it_goes_in_again(self):
+        # YouTube answered an insert with a 5xx, or not at all, having made it. The next pass went
+        # by the playlist as last read, didn't see the video, and put it in a second time; the first
+        # copy, no song's, then stayed for good as one put there by hand.
+        for failure in (x.YouTubeError(503, "backendError"), x.YouTubeError(0, "unreachable", "TimeoutError: timed out")):
+            with self.subTest(failure=str(failure)):
+                self.setUp()
+                song = self.song(1)
+                real = self.yt.request
+
+                def made_then_failed(method, path, params=None, body=None):
+                    answer = real(method, path, params, body)
+                    if method == "POST":
+                        self.yt.request = real
+                        raise failure
+                    return answer
+                self.yt.request = made_then_failed
+                self.keeper.once()
+                self.assertEqual(self.yt.order(), [vid(1)])
+                self.keeper.once()
+                self.assertEqual(self.yt.order(), [vid(1)])
+                self.assertEqual(self.row(song)["item"], self.yt.items[0]["id"])
+                self.assertEqual(self.keeper.status["state"], "ok")
+
     def test_a_playlist_sorted_on_youtube_still_gets_every_song(self):
         self.song(1)
         self.keeper.once()
@@ -1620,6 +1727,25 @@ class FakeGoogle:
         if not queue:
             raise AssertionError(f"nothing queued for {method} {base}")
         return queue.pop(0)
+
+
+class GoogleAnswers(unittest.TestCase):
+    def test_an_answer_cut_short_is_no_answer(self):
+        # As with Telegram's: IncompleteRead isn't an OSError, so it went past http_json, and the
+        # keeper's pass ended as "error", with a banner on the page, not "unreachable".
+        folder = tempfile.mkdtemp(prefix="xrnins-yt-")
+        self.addCleanup(shutil.rmtree, folder)
+        store = x.Store(folder)
+        self.addCleanup(store.db.close)
+        store.add_song("Song 1", "Alex Example", "VPOP", 1)
+        keeper = x.Playlist(store, x.YouTubeApi("id", "secret", "refresh"), PLAYLIST, zone=datetime.timezone.utc)
+        keeper.pause = lambda s: None
+        with mock.patch.object(x.urllib.request, "urlopen", return_value=CutShort()), mock.patch.object(x, "log"):
+            status, doc = x.http_json("POST", x.YT_TOKEN_URL, form={"grant_type": "refresh_token"})
+            self.assertEqual(keeper.once(), x.YT_RETRY_S)
+        self.assertEqual(status, 0)
+        self.assertEqual(doc["error"]["message"], "IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)")
+        self.assertEqual(keeper.status["state"], "unreachable")
 
 
 class YouTubeSigningIn(unittest.TestCase):

@@ -10,8 +10,10 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
     POST   /session                 with Basic auth: sets the shared sign-in cookie (a device
                                     token can't)
     DELETE /session                 signs this browser out, and ends its cookie on every server
-    GET    /api/data                every song and OnHold entry, the genres and their colours
-    GET    /api/status              whether the bot is reaching Telegram
+    GET    /api/data                every song and OnHold entry, the genres and their colours, and
+                                    each song's video once a playlist is set up
+    GET    /api/status              whether each bot is reaching Telegram, the last cover sent and the
+                                    days of covers after it, and how the YouTube playlist is doing
     POST   /api/songs               {title, artists, genre, day?, fromHold?}: day defaults to the next
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
     DELETE /api/songs/<id>          needs If-Match: "<updated>"
@@ -66,6 +68,7 @@ import getpass
 import hashlib
 import hmac
 import html
+import http.client
 import ipaddress
 import json
 import math
@@ -86,7 +89,7 @@ from xml.etree import ElementTree
 
 # The program's version: the README says it, `--version` prints it, and every answer's Server header
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 # ---- what the bot knows (as in code.gs) --------------------------------------------------------
 
@@ -504,8 +507,13 @@ class Telegram:
                 answer = json.loads(e.read())
             except ValueError:
                 answer = {"ok": False, "error_code": e.code, "description": str(e)}
-        except (OSError, ValueError) as e:
-            log(f"telegram {method}: {type(e).__name__}: {e}")
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            # HTTPException: an answer cut short (IncompleteRead), which isn't an OSError, or a token
+            # http.client won't put in a URL (InvalidURL), whose refusal says the URL, token and all.
+            said = f"{type(e).__name__}: {e}"
+            for shown in {self.token, repr(self.token)[1:-1]} - {""}:
+                said = said.replace(shown, "<token>")
+            log(f"telegram {method}: {said}")
             return None
         if not isinstance(answer, dict):
             answer = {"ok": False, "description": "not a JSON object"}
@@ -937,9 +945,13 @@ class Bot:
     # -- search --
 
     def search(self, chat, query, page, edit_msg=None):
+        """Five results a page, each hold's note cut to 100 as the OnHold list has it, and the search
+        said back cut to 100 too: whole, five notes of 1,000 passed Telegram's 4,096 characters, and
+        the chat heard nothing."""
         results = search_songs(query, self.store.songs(), self.store.holds())
+        asked = esc(truncate(query, 100))
         if not results:
-            text = f'🔍 Không tìm thấy bài nào khớp với "{esc(query)}".'
+            text = f'🔍 Không tìm thấy bài nào khớp với "{asked}".'
             if edit_msg:
                 self.edit(chat, edit_msg, text)
             else:
@@ -947,12 +959,12 @@ class Bot:
             return
         pages = math.ceil(len(results) / SEARCH_PER_PAGE)
         page = max(0, min(page, pages - 1))
-        msg = f"🔍 Kết quả: <b>{esc(query)}</b> (Trang {page + 1}/{pages})\n─────────────────\n"
+        msg = f"🔍 Kết quả: <b>{asked}</b> (Trang {page + 1}/{pages})\n─────────────────\n"
         for i, r in enumerate(results[page * SEARCH_PER_PAGE:(page + 1) * SEARCH_PER_PAGE]):
             n = page * SEARCH_PER_PAGE + i + 1
             if r["isHold"]:
                 msg += (f"{n}. 🔖 <b>[ON HOLD] {esc(r['title'])}</b>" + (f"\n   👤 {esc(r['artists'])}" if r["artists"] else "")
-                        + (f"\n   📝 {esc(r['note'])}" if r["note"] else "") + f"\n   🎯 Khớp {js_round(r['score'] * 100)}%\n\n")
+                        + (f"\n   📝 {esc(truncate(r['note'], 100))}" if r["note"] else "") + f"\n   🎯 Khớp {js_round(r['score'] * 100)}%\n\n")
             else:
                 msg += (f"{n}. <b>{esc(r['title'])}</b>\n   👤 {esc(r['artists'])}\n   📅 Day {r['day']} | {r['genre']}"
                         + ("" if r["score"] is None else f" | {js_round(r['score'] * 100)}%") + "\n\n")
@@ -1581,7 +1593,7 @@ def http_json(method, url, form=None, body=None, headers=None, timeout=30):
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:  # HTTPException: an answer cut short, for one
         return 0, {"error": {"message": f"{type(e).__name__}: {e}"}}
     try:
         doc = json.loads(raw) if raw else {}
@@ -1605,6 +1617,11 @@ class YouTubeError(Exception):
         was dropped, not made), or a server error or no answer. Only the 409 is safe to repeat for
         a change: after a 5xx the change may have been made."""
         return self.status == 409 or self.status == 0 or self.status >= 500
+
+    @property
+    def maybe_made(self):
+        """Whether a change YouTube answered so may have been made all the same: a 5xx, or no answer."""
+        return self.busy and self.status != 409
 
     @property
     def quota(self):
@@ -1673,6 +1690,7 @@ class Playlist:
         self.budget = budget
         self.zone = zone or load_zone(YT_ZONE) or datetime.timezone(datetime.timedelta(hours=-8))
         self.items = None  # [{"id", "video"}] in the playlist's order, as last read and since changed
+        self.unsure = set()  # items whose removal YouTube may have made, though it answered a 5xx or nothing
         self.read_at = 0.0
         self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
         self.pause = time.sleep
@@ -1723,6 +1741,10 @@ class Playlist:
                     raise OutOfQuota() from e
                 again = e.busy and (method == "GET" or e.status == 409)
                 if not again or attempt == YT_TRIES:
+                    if method in ("POST", "PUT") and e.maybe_made:
+                        # A video may have gone in or moved: the playlist is read again before the
+                        # next change, and a video that went in is then found, not put in twice.
+                        self.items = None
                     raise
                 self.pause(YT_PAUSE_S * attempt)
 
@@ -1743,12 +1765,16 @@ class Playlist:
                 break
         self.items = items
         self.read_at = time.monotonic()
-        # A song whose video is no longer there was taken out on YouTube: it stays out.
+        # A song whose video is no longer there was taken out on YouTube: it stays out. Unless the
+        # keeper was taking it out itself, and YouTube answered with a 5xx or nothing but did it.
         there = {it["id"] for it in items}
         for sid, row in self.store.youtube().items():
-            if row["item"] and row["item"] not in there:
+            if row["item"] and row["item"] not in there and row["item"] in self.unsure:
+                self.store.set_youtube(sid, item="")
+            elif row["item"] and row["item"] not in there:
                 self.store.set_youtube(sid, item="", skip=1)
                 log(f"youtube: song {sid} was taken out of the playlist on YouTube; it stays out")
+        self.unsure.clear()
 
     def search(self, song, query):
         doc = self.call("search", "GET", "search", {"part": "snippet", "type": "video", "maxResults": YT_RESULTS, "q": query})
@@ -1779,6 +1805,8 @@ class Playlist:
         try:
             self.call("delete", "DELETE", "playlistItems", {"id": item})
         except YouTubeError as e:
+            if e.maybe_made:  # tried again next pass, unless a read of the playlist finds it gone first
+                self.unsure.add(item)
             if e.status != 404:  # already gone
                 raise
         self.items = [it for it in self.items if it["id"] != item]
