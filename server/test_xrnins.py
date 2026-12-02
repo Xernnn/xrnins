@@ -1300,7 +1300,8 @@ class FakeYouTube:
         self.items = []  # [{"id", "video"}], in the playlist's order
         self.results = {}  # what's searched -> [(video, title, channel)], YouTube's order
         self.videos = {}  # video -> (title, channel), for videos.list
-        self.gone = set()  # videos YouTube no longer has
+        self.gone = set()  # videos YouTube no longer has, or has made private: no one else can see them
+        self.privacy = {}  # video -> its privacy as a playlist item says it, when not "public"
         self.refuse = {}  # video -> the YouTubeError an insert of it raises
         self.fail = {}  # (method, path) -> the YouTubeError it raises
         self.calls = []
@@ -1315,7 +1316,7 @@ class FakeYouTube:
             if params["playlistId"] != PLAYLIST:
                 raise x.YouTubeError(404, "playlistNotFound")
             start = int(params.get("pageToken") or 0)
-            doc = {"items": [{"id": it["id"], "contentDetails": {"videoId": it["video"]}} for it in self.items[start:start + 50]]}
+            doc = {"items": [self.item(it) for it in self.items[start:start + 50]]}
             if start + 50 < len(self.items):
                 doc["nextPageToken"] = str(start + 50)
             return doc
@@ -1323,8 +1324,11 @@ class FakeYouTube:
             return {"items": [{"id": {"kind": "youtube#video", "videoId": v}, "snippet": {"title": t, "channelTitle": c, "liveBroadcastContent": "none"}}
                               for v, t, c in self.results.get(params["q"], [])]}
         if (method, path) == ("GET", "videos"):
-            found = self.videos.get(params["id"])
-            return {"items": [{"id": params["id"], "snippet": {"title": found[0], "channelTitle": found[1]}}] if found else []}
+            known = {v: (t, c) for found in self.results.values() for v, t, c in found}
+            known.update(self.videos)
+            return {"items": [{"id": v, "snippet": {"title": known[v][0], "channelTitle": known[v][1]},
+                               "status": {"privacyStatus": self.privacy.get(v, "public")}}
+                              for v in params["id"].split(",") if v in known and v not in self.gone]}
         if (method, path) == ("POST", "playlistItems"):
             snippet = body["snippet"]
             video = snippet["resourceId"]["videoId"]
@@ -1349,6 +1353,15 @@ class FakeYouTube:
             self.items.insert(body["snippet"]["position"], found)
             return {"id": found["id"]}
         raise AssertionError(f"not a call the keeper makes: {method} {path}")
+
+    def item(self, it):
+        """A playlist item as YouTube lists it: a video gone private or deleted since has no date it
+        was published, and a privacy other than public."""
+        privacy = self.privacy.get(it["video"], "public")
+        details = {"videoId": it["video"]}
+        if privacy in ("public", "unlisted"):
+            details["videoPublishedAt"] = "2026-01-29T00:00:00Z"
+        return {"id": it["id"], "contentDetails": details, "status": {"privacyStatus": privacy}}
 
     def order(self):
         return [it["video"] for it in self.items]
@@ -1558,6 +1571,28 @@ class PlaylistKeeping(PlaylistBase):
                 self.assertEqual((self.yt.order(), self.keeper.status["state"]), ([vid(1)], "ok"))
                 # A place past the end: the playlist was shorter than last read, so it's read again.
                 self.assertEqual(self.yt.count("GET", "playlistItems"), 2 if reason == "invalidPlaylistItemPosition" else 1)
+
+    def test_a_video_made_private_or_deleted_after_it_went_in_is_marked_and_taken_out(self):
+        # Only a video that couldn't go in, or a pasted one, was found to be gone: one made private
+        # or deleted after it was in the playlist kept its ▶ for good, as a "Private video" there.
+        songs = [self.song(day) for day in (1, 2, 3, 4)]
+        self.keeper.once()
+        self.yt.gone |= {vid(2), vid(3), vid(4)}
+        self.yt.privacy.update({vid(2): "private", vid(3): "privacyStatusUnspecified"})  # vid(4): not in the playlist's own word
+        self.yt.privacy[vid(1)] = "private"  # the owner's own upload, made private: they still see it
+        self.keeper.read_at -= x.YT_CHECK_S + 1  # the playlist is read again every 6 hours
+        searches = self.yt.count("GET", "search")
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.assertEqual(self.yt.order(), [vid(1), vid(4)])
+        self.assertEqual([self.row(s)["note"] for s in songs], ["", "unavailable", "unavailable", ""])
+        view = x.youtube_view(self.row(songs[1]))
+        self.assertEqual((view["note"], view["inList"]), ("unavailable", False))
+        self.assertEqual(self.yt.count("GET", "videos"), 1)  # the two that looked gone, in one call
+        self.assertEqual((self.keeper.status["state"], self.keeper.status["inList"]), ("ok", 2))
+        self.assertEqual(self.yt.count("GET", "search"), searches)  # it waits for a new link, as for one that can't go in
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)
 
     def test_videos_already_in_the_playlist_are_taken_and_the_rest_left_alone(self):
         self.yt.items = [{"id": "byhand1", "video": vid(70)}, {"id": "byhand2", "video": vid(2)}]

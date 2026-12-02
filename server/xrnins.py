@@ -1778,15 +1778,20 @@ class Playlist:
     # ---- what YouTube has --------------------------------------------------------------------------
 
     def read(self):
-        items, page = [], None
+        items, page, odd = [], None, set()
         while True:
-            params = {"part": "contentDetails", "playlistId": self.playlist, "maxResults": 50}
+            params = {"part": "contentDetails,status", "playlistId": self.playlist, "maxResults": 50}
             if page:
                 params["pageToken"] = page
             doc = self.call("list", "GET", "playlistItems", params)
             for it in doc.get("items") or []:
                 if isinstance(it, dict) and isinstance(it.get("id"), str):
-                    items.append({"id": it["id"], "video": str((it.get("contentDetails") or {}).get("videoId") or "")})
+                    details = it.get("contentDetails") if isinstance(it.get("contentDetails"), dict) else {}
+                    items.append({"id": it["id"], "video": str(details.get("videoId") or "")})
+                    # "Private video" or "Deleted video" in the playlist: not public or unlisted, no date.
+                    privacy = (it.get("status") or {}).get("privacyStatus") if isinstance(it.get("status"), dict) else None
+                    if privacy not in ("public", "unlisted") or not details.get("videoPublishedAt"):
+                        odd.add(it["id"])
             page = doc.get("nextPageToken")
             if not page:
                 break
@@ -1802,6 +1807,28 @@ class Playlist:
                 self.store.set_youtube(sid, item="", skip=1)
                 log(f"youtube: song {sid} was taken out of the playlist on YouTube; it stays out")
         self.unsure.clear()
+        self.find_gone(odd)
+
+    def find_gone(self, odd):
+        """Songs whose videos were made private or deleted after they went in: marked as unavailable,
+        so their ▶ goes, their items come out of the playlist, and they wait for a new video as one
+        that couldn't go in does. YouTube is asked about the videos whose items look so ([odd]), and
+        those it no longer shows are the gone ones (an owner's own private video it still shows)."""
+        listed = {it["id"]: it["video"] for it in self.items}
+        suspects = {sid: row for sid, row in self.store.youtube().items()
+                    if row["item"] in odd and listed.get(row["item"]) == row["video"] and row["video"]
+                    and not row["note"] and not row["skip"]}
+        if not suspects:
+            return
+        videos, seen = sorted({row["video"] for row in suspects.values()}), set()
+        for i in range(0, len(videos), 50):
+            doc = self.call("list", "GET", "videos", {"part": "status", "id": ",".join(videos[i:i + 50])})
+            seen |= {it.get("id") for it in doc.get("items") or [] if isinstance(it, dict)}
+        for sid, row in suspects.items():
+            if row["video"] in seen or self.moved_on(sid, row):
+                continue
+            self.store.set_youtube(sid, note="unavailable")
+            log(f"youtube: song {sid}'s video was made private or deleted; it comes out of the playlist")
 
     def search(self, song, query):
         doc = self.call("search", "GET", "search", {"part": "snippet", "type": "video", "maxResults": YT_RESULTS, "q": query})
