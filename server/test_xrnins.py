@@ -1778,6 +1778,48 @@ class PlaylistKeeping(PlaylistBase):
         self.keeper.once()
         self.assertEqual(self.yt.order(), [vid(80)])
 
+    def test_a_replacing_import_keeps_each_songs_video_with_the_song_not_its_id(self):
+        # A song's id is its row in the sheet, so a replace gives the ids to other songs when rows
+        # moved; the videos were kept by id: a video picked by hand went to the song on its old row.
+        path = os.path.join(self.folder, "export.xlsx")
+        head = [None, "Artist(s)", "Day No", "Genre"]
+        write_xlsx(path, {"Songs": {1: head, 2: ["Early One", "Someone", -5, "VPOP"], 3: ["Second", "Alex Example", 1, "USUK"],
+                                    4: ["Third", "Alex Example", 2, "VPOP"]}})
+        x.import_xlsx(self.store, path)
+        early, second, third = self.store.songs()
+        self.found(early, vid(11))
+        self.found(third, vid(13))
+        self.yt.videos[vid(30)] = ("Second (Picked By Hand)", "Alex Example")
+        self.store.set_youtube(second["id"], video=vid(30), manual=1)
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(11), vid(30), vid(13)])
+        # A row added above, and Third gone: every song is a row further down, or out.
+        write_xlsx(path, {"Songs": {1: head, 2: ["Inserted Above", "Someone", -6, "VPOP"], 3: ["Early One", "Someone", -5, "VPOP"],
+                                    4: ["Second", "Alex Example", 1, "USUK"]}})
+        report = x.import_xlsx(self.store, path, replace=True)
+        self.assertEqual((report["videos"], report["videosOut"]), (2, 1))
+        above = self.store.song(2)
+        self.found(above, vid(14))
+        searches = self.yt.count("GET", "search")
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(14), vid(11), vid(30)])
+        self.assertEqual((self.row(self.store.song(3))["video"], self.row(self.store.song(4))["video"]), (vid(11), vid(30)))
+        self.assertTrue(self.row(self.store.song(4))["manual"])
+        self.assertEqual(self.yt.count("GET", "search"), searches + 1)  # only the new song is searched
+        self.assertEqual(set(self.store.youtube()), {2, 3, 4})
+
+    def test_the_same_song_twice_keeps_each_days_video(self):
+        path = os.path.join(self.folder, "export.xlsx")
+        head = [None, "Artist(s)", "Day No", "Genre"]
+        write_xlsx(path, {"Songs": {1: head, 2: ["Again", "Alex Example", 1, "VPOP"], 3: ["Again", "Alex Example", 9, "VPOP"]}})
+        x.import_xlsx(self.store, path)
+        first, later = self.store.songs()
+        self.store.set_youtube(first["id"], video=vid(1), manual=1)
+        self.store.set_youtube(later["id"], video=vid(9), manual=1)
+        write_xlsx(path, {"Songs": {1: head, 2: ["Again", "Alex Example", 9, "VPOP"], 3: ["Again", "Alex Example", 1, "VPOP"]}})
+        x.import_xlsx(self.store, path, replace=True)
+        self.assertEqual({s["day"]: self.row(s)["video"] for s in self.store.songs()}, {1: vid(1), 9: vid(9)})
+
     def test_songs_changing_wake_it_and_holds_dont(self):
         song = self.store.add_song("Wake", "Alex Example", "VPOP", 1)
         for change in (lambda: self.store.update("songs", song["id"], {"title": "Woken"}),

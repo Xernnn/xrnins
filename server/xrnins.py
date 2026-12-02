@@ -2223,9 +2223,44 @@ def cell(row, i):
     return "" if v is None else str(v).strip()
 
 
+def song_identity(song):
+    """What makes two songs the same song across an import: the title and artists, as matching reads them."""
+    return normalize_title(song["title"]), tuple(normalize_artist_list(song["artists"]))
+
+
+def keep_videos(store, before, tubes):
+    """After an import: each song's video (its row in the youtube table) given back to the same song,
+    which the sheet may have put on another row, so under another id. The same song on the same day
+    first, then on another day. A video whose song isn't in the file any more goes under an id no song
+    has (below 0), so the playlist's keeper takes it out, as for a deleted song. Returns (kept, out)."""
+    after = store.db.execute("SELECT id, title, artists, day FROM songs ORDER BY id").fetchall()
+    store.db.execute("DELETE FROM youtube")
+    left = {}  # identity -> [(old id, its day)] of the songs that had a video, not yet given back
+    for sid in sorted(tubes):
+        if sid in before:
+            left.setdefault(song_identity(before[sid]), []).append((sid, before[sid]["day"]))
+    given = {}
+    for same_day in (True, False):
+        for song in after:
+            olds = left.get(song_identity(song)) or []
+            match = next((o for o in olds if o[1] == song["day"] or not same_day), None)
+            if song["id"] not in given and match:
+                given[song["id"]] = tubes[match[0]]
+                olds.remove(match)
+    kept = {id(row) for row in given.values()}
+    gone = [row for row in tubes.values() if id(row) not in kept]
+    out = [row for row in gone if row["item"]]
+    rows = [(sid, row) for sid, row in given.items()] + [(-n, row) for n, row in enumerate(out, 1)]
+    for sid, row in rows:
+        store.db.execute(f"INSERT INTO youtube(song, {', '.join(YT_FIELDS)}, at) VALUES(?, {', '.join('?' * len(YT_FIELDS))}, ?)",
+                         (sid, *(row[k] for k in YT_FIELDS), row["at"]))
+    return len(given), len(out)
+
+
 def import_xlsx(store, path, replace=False):
     """Songs and OnHold from an export of the sheet. Each keeps its sheet row as its id, so the
-    buttons on the script's old messages still find it. Returns what was read, for the report."""
+    buttons on the script's old messages still find it, and its video, if the playlist found it one
+    (see keep_videos). Returns what was read, for the report."""
     sheets = {name.lower(): rows for name, rows in read_xlsx(path).items()}
     if "songs" not in sheets:
         raise SystemExit("no Songs sheet in that file")
@@ -2233,6 +2268,8 @@ def import_xlsx(store, path, replace=False):
         have = store.db.execute("SELECT (SELECT COUNT(*) FROM songs) + (SELECT COUNT(*) FROM holds)").fetchone()[0]
         if have and not replace:
             raise SystemExit(f"{store.path} already holds {have} songs and holds; add --replace to start over from the file")
+        before = {r["id"]: dict(r) for r in store.db.execute("SELECT id, title, artists, day FROM songs")}
+        tubes = {r["song"]: dict(r) for r in store.db.execute("SELECT * FROM youtube")}
         store.db.execute("DELETE FROM songs")
         store.db.execute("DELETE FROM holds")
         store.db.execute("DELETE FROM sqlite_sequence WHERE name IN ('songs', 'holds')")
@@ -2260,6 +2297,8 @@ def import_xlsx(store, path, replace=False):
             store.db.execute("INSERT INTO holds(id, title, artists, note, added, updated) VALUES(?,?,?,?,NULL,?)",
                              (number, title, cell(row, 1), cell(row, 2), stamp))
             report["holds"] += 1
+        report["videos"], report["videosOut"] = keep_videos(store, before, tubes)
+    store.dirty.set()
     return report
 
 
@@ -3204,6 +3243,8 @@ def main(argv=None):
         a = p.parse_args(argv[1:])
         r = import_xlsx(Store(os.path.expanduser(a.data)), a.file, a.replace)
         print(f"Imported {r['songs']} songs and {r['holds']} OnHold entries.")
+        if r["videos"] or r["videosOut"]:
+            print(f"Videos: {r['videos']} kept with their songs, {r['videosOut']} of songs no longer there to come out of the playlist.")
         if r["oddGenre"] or r["noDay"]:
             print(f"Of the songs, {r['oddGenre']} have a genre the bot doesn't know and {r['noDay']} have no day; "
                   "they're kept, and the page shows them.")
