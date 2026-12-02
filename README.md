@@ -161,8 +161,8 @@ always has.
   takes another link (youtu.be, watch, Shorts or YouTube Music): that video stays the song's even
   if it's renamed. Empty the field to search again; tick "Not in playlist" to leave the song out.
   A video taken out of the playlist on YouTube stays out, and shows as left out. ▷ is a video on
-  its way in, ! one YouTube no longer has (deleted or made private), and ? a song nothing was
-  found for.
+  its way in, ! one YouTube won't take (deleted or made private before it went in, or a pasted
+  link that doesn't play), and ? a song nothing was found for.
 - **The quota.** Google gives a project 10,000 units a day: a search costs 100 and each change to
   the playlist 50, so a new song costs 150. The server spends up to 9,000 a day, newest songs
   first, and carries on after midnight Pacific time (about 6pm in Sydney) when the day's run out:
@@ -179,8 +179,12 @@ It needs a Google Cloud project of your own, which takes ten minutes once:
 
 1. At <https://console.cloud.google.com>, make a project (any name), and under **APIs & Services →
    Library** turn on **YouTube Data API v3**.
-2. Under **Google Auth Platform**: in **Branding**, give the app a name and your address; in
-   **Audience**, choose **External**, then **Publish app** so it's *In production*. (Left in
+2. Under **Google Auth Platform**: in **Branding**, give the app a name (without "YouTube" or
+   "Google" in it) and your address as the support and developer contact. Google wants a home
+   page, a privacy policy and terms on an authorized domain; this repo's `gh-pages` branch has
+   them at <https://xernnn.github.io/xrnins/> (`privacy.html`, `terms.html`), so the authorized
+   domain is `xernnn.github.io`. Leave the logo empty: a logo makes Google insist on reviewing the
+   app. In **Audience**, choose **External**, then **Publish app** so it's *In production*. (Left in
    *Testing*, the sign-in ends after 7 days.) Google doesn't need to review an app only you use:
    when you sign in it says the app isn't verified, and **Advanced → Go to …** carries on.
 3. In **Clients**, make a client of the type **TVs and Limited Input devices**, and keep its client
@@ -236,17 +240,18 @@ The API, for completeness (all JSON):
 |---|---|
 | `GET /health` | `ok`, no login (for monitoring) |
 | `POST /session`, `DELETE /session` | sign in with Basic auth and get the cookie; sign out |
-| `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day |
-| `GET /api/status` | whether each bot is reaching Telegram, the last cover sent, and how many days of covers are left after it |
+| `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day, and each song's video once a playlist is set up |
+| `GET /api/status` | whether each bot is reaching Telegram, the last cover sent, how many days of covers are left after it, and how the YouTube playlist is doing |
 | `POST /api/songs` | `{title, artists, genre, day?, fromHold?}`; the day defaults to the next |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
+| `POST /api/youtube/<id>` | `{video: "<link>"}` sets a song's video by hand, `{video: ""}` searches again, `{skip: true}` leaves it out |
 | `POST /api/holds` | `{title, artists?, note?}` |
 | `PUT`, `DELETE /api/holds/<id>` | with `If-Match: "<updated>"` |
 
 ## On the server
 
 It runs on the home server as the runit service `xrnins`, on port 5239, published at
-`/xrnins` through Tailscale Funnel. Version 1.1.1: `VERSION` in `server/xrnins.py`, which
+`/xrnins` through Tailscale Funnel. Version 1.1.2: `VERSION` in `server/xrnins.py`, which
 `xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
 until 30 November 2026. Its files:
 
@@ -263,8 +268,8 @@ until 30 November 2026. Its files:
   in bot.json isn't a chat id, the number Telegram gives a chat, so it answers no one; said as soon
   as it starts), `otherchat` (a message came from a chat other than bot.json's, until bot.json's
   own chat is heard from again), `unreachable`, `refused`. The playlist says `youtube: ok`, `quota`
-  (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `unreachable` or
-  `error`. Every update a bot ignores is logged
+  (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `busy` (YouTube said it's busy;
+  tried again in five minutes), `unreachable` or `error`. Every update a bot ignores is logged
   with the chat it came from (`bot: update 812 from chat 4242 ignored: ...`), never with what it
   said, so a wrong chat id in bot.json shows the right one in the log.
 
@@ -384,7 +389,7 @@ cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (150 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+The first (160 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
 as an earlier run left it; the second (17) check the page's own arithmetic (`web/model.js`: the
