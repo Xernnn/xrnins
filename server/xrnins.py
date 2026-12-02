@@ -89,7 +89,7 @@ from xml.etree import ElementTree
 
 # The program's version: the README says it, `--version` prints it, and every answer's Server header
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 # ---- what the bot knows (as in code.gs) --------------------------------------------------------
 
