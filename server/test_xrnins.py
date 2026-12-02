@@ -1301,6 +1301,7 @@ class FakeYouTube:
         self.results = {}  # what's searched -> [(video, title, channel)], YouTube's order
         self.videos = {}  # video -> (title, channel), for videos.list
         self.gone = set()  # videos YouTube no longer has
+        self.refuse = {}  # video -> the YouTubeError an insert of it raises
         self.fail = {}  # (method, path) -> the YouTubeError it raises
         self.calls = []
         self.made = 0
@@ -1329,6 +1330,8 @@ class FakeYouTube:
             video = snippet["resourceId"]["videoId"]
             if video in self.gone:
                 raise x.YouTubeError(404, "videoNotFound", "Video not found.")
+            if video in self.refuse:
+                raise self.refuse[video]
             self.made += 1
             item = {"id": f"item{self.made}", "video": video}
             at = snippet.get("position")
@@ -1503,6 +1506,58 @@ class PlaylistKeeping(PlaylistBase):
         self.found(renamed, vid(22))
         self.keeper.once()
         self.assertEqual((self.yt.order(), self.row(renamed)["note"], self.row(by_hand)["note"]), ([vid(22)], "", "unavailable"))
+
+    def test_a_video_youtube_refuses_is_marked_with_its_reason_and_the_rest_go_in(self):
+        # YouTube refused one insert with something other than videoNotFound, and the pass ended
+        # there, every pass: the older songs never went in, and each pass spent 50 units on it.
+        songs = [self.song(day) for day in (1, 2, 3)]
+        self.yt.refuse[vid(2)] = x.YouTubeError(400, "failedPrecondition", "Precondition check failed.")
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.assertEqual(self.yt.order(), [vid(1), vid(3)])
+        self.assertEqual(self.keeper.status["state"], "ok")
+        self.assertEqual((self.row(songs[1])["note"], self.row(songs[1])["item"]), ("failedPrecondition", ""))
+        self.assertEqual(x.youtube_view(self.row(songs[1]))["note"], "failedPrecondition")
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)  # not tried again
+        self.yt.videos[vid(20)] = ("Another Upload", "Alex Example")
+        self.store.set_youtube(songs[1]["id"], video=vid(20), name="", channel="", manual=1, skip=0, note="")  # pasted
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(20), vid(3)])
+
+    def test_the_playlist_refusing_every_video_isnt_put_on_the_songs(self):
+        # A refusal of the playlist itself (or one not known to be) would mark every song in turn:
+        # after a few in a row with nothing going in, it's taken as the playlist's, the songs it
+        # marked are tried again later, and the pass ends there.
+        songs = [self.song(day) for day in range(1, 7)]
+        for n in range(1, 7):
+            self.yt.refuse[vid(n)] = x.YouTubeError(403, "forbidden", "Forbidden")
+        self.assertEqual(self.keeper.once(), x.YT_RETRY_S)
+        self.assertEqual(self.keeper.status["state"], "error")
+        self.assertEqual(self.yt.count("POST", "playlistItems"), x.YT_REFUSED_IN_A_ROW)
+        for song in songs:
+            self.assertEqual((self.row(song) or {"note": ""})["note"], "", song["day"])
+        self.keeper.once()  # still refused: the first try ends the pass
+        self.assertEqual(self.yt.count("POST", "playlistItems"), x.YT_REFUSED_IN_A_ROW + 1)
+        self.yt.refuse.clear()
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(n) for n in range(1, 7)])
+        self.assertEqual(self.keeper.status["state"], "ok")
+
+    def test_the_playlists_own_refusals_end_the_pass_without_marking_a_song(self):
+        for reason in ("playlistContainsMaximumNumberOfVideos", "invalidPlaylistItemPosition"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                song = self.song(1)
+                self.yt.refuse[vid(1)] = x.YouTubeError(400, reason)
+                self.keeper.once()
+                self.assertEqual(self.keeper.status["state"], "error")
+                self.assertEqual(self.row(song)["note"], "")
+                del self.yt.refuse[vid(1)]
+                self.keeper.once()
+                self.assertEqual((self.yt.order(), self.keeper.status["state"]), ([vid(1)], "ok"))
+                # A place past the end: the playlist was shorter than last read, so it's read again.
+                self.assertEqual(self.yt.count("GET", "playlistItems"), 2 if reason == "invalidPlaylistItemPosition" else 1)
 
     def test_videos_already_in_the_playlist_are_taken_and_the_rest_left_alone(self):
         self.yt.items = [{"id": "byhand1", "video": vid(70)}, {"id": "byhand2", "video": vid(2)}]
