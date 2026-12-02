@@ -1513,6 +1513,12 @@ YT_ZONE = "America/Los_Angeles"  # the quota starts again at midnight Pacific ti
 YT_CHECK_S = 6 * 3600  # with nothing to do, the playlist is read again this often, for changes made on YouTube
 YT_RETRY_S = 900  # after YouTube couldn't be reached or failed
 YT_BUSY_S = 300  # after YouTube stayed busy through every try of one call
+YT_REFUSED_IN_A_ROW = 3  # songs refused one after another, none going in between: the playlist's refusal, not theirs
+# YouTube's reasons for refusing a change that are about the playlist or the sign-in, not the video: the
+# pass ends on them, and no song is marked.
+YT_PLAYLIST_REFUSALS = frozenset({
+    "playlistNotFound", "playlistItemsNotAccessible", "playlistContainsMaximumNumberOfVideos", "playlistOperationUnsupported",
+    "manualSortRequired", "invalidPlaylistItemPosition", "insufficientPermissions", "forbiddenPlaylist", "signin", "token"})
 YT_TRIES = 3  # a call YouTube says to try again (409 "The operation was aborted", a 5xx on a read) gets this many
 YT_PAUSE_S = 5  # before the second try, twice this before the third
 YT_WRITE_GAP_S = 1.0  # at least this long between two changes to the playlist: changes close together get the 409
@@ -1627,6 +1633,13 @@ class YouTubeError(Exception):
     def quota(self):
         return self.reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded")
 
+    @property
+    def refused(self):
+        """Whether YouTube turned a change down for good, for a reason that may be the video's own (a
+        4xx that isn't about the sign-in, the quota, a busy playlist or the playlist itself)."""
+        return (400 <= self.status < 500 and self.status not in (401, 409, 429) and not self.quota
+                and self.reason not in YT_PLAYLIST_REFUSALS)
+
 
 class YouTubeApi:
     """YouTube's Data API as the owner: an access token from the refresh token youtube-login got,
@@ -1691,6 +1704,7 @@ class Playlist:
         self.zone = zone or load_zone(YT_ZONE) or datetime.timezone(datetime.timedelta(hours=-8))
         self.items = None  # [{"id", "video"}] in the playlist's order, as last read and since changed
         self.unsure = set()  # items whose removal YouTube may have made, though it answered a 5xx or nothing
+        self.refused = []  # [(song, video, note)] marked one after another with nothing going in between
         self.read_at = 0.0
         self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
         self.pause = time.sleep
@@ -1741,9 +1755,10 @@ class Playlist:
                     raise OutOfQuota() from e
                 again = e.busy and (method == "GET" or e.status == 409)
                 if not again or attempt == YT_TRIES:
-                    if method in ("POST", "PUT") and e.maybe_made:
+                    if method in ("POST", "PUT") and (e.maybe_made or e.reason == "invalidPlaylistItemPosition"):
                         # A video may have gone in or moved: the playlist is read again before the
-                        # next change, and a video that went in is then found, not put in twice.
+                        # next change, and a video that went in is then found, not put in twice. (Or
+                        # the playlist is shorter than last read: videos were taken out on YouTube.)
                         self.items = None
                     raise
                 self.pause(YT_PAUSE_S * attempt)
@@ -1886,13 +1901,34 @@ class Playlist:
         try:
             item = self.insert(row["video"], self.place(sort_key(song), owners, songs))
         except YouTubeError as e:
-            if e.reason != "videoNotFound":  # deleted, or made private by whoever uploaded it
+            if not e.refused:
                 raise
+            self.refuse(sid, row["video"], e)
+            return
+        self.refused = []
+        self.store.set_youtube(sid, item=item)
+        log(f"youtube: Day {song['day']} is in the playlist")
+
+    def refuse(self, sid, video, e):
+        """Marks a song whose video YouTube won't take with why (! on the page), so the pass carries on
+        with the rest, and the song isn't tried again till it or its video changes. Several refused in
+        a row, with none going in between, are taken for the playlist refusing everything: those
+        marked are tried again later, and the pass ends."""
+        if e.reason == "videoNotFound":  # deleted, or made private by whoever uploaded it: the video's for sure
             self.store.set_youtube(sid, note="unavailable")
             log(f"youtube: song {sid}'s video can't go in: {e}")
             return
-        self.store.set_youtube(sid, item=item)
-        log(f"youtube: Day {song['day']} is in the playlist")
+        run = self.refused + [(sid, video, e.reason)]
+        if len(run) >= YT_REFUSED_IN_A_ROW:
+            for other, was, note in self.refused:
+                now = self.store.youtube_row(other)
+                if now and now["video"] == was and now["note"] == note:
+                    self.store.set_youtube(other, note="")
+            self.refused = run[-YT_REFUSED_IN_A_ROW:]
+            raise e
+        self.refused = run
+        self.store.set_youtube(sid, note=e.reason)
+        log(f"youtube: song {sid}'s video was refused, so it's left out: {e}")
 
     def moved_on(self, sid, row):
         """Whether the page changed the song's video while YouTube was being asked about the old one:
