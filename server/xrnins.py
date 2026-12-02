@@ -1512,7 +1512,9 @@ YT_BUDGET = 9000  # of the 10,000 units a day, leaving room for youtube-login an
 YT_ZONE = "America/Los_Angeles"  # the quota starts again at midnight Pacific time
 YT_CHECK_S = 6 * 3600  # with nothing to do, the playlist is read again this often, for changes made on YouTube
 YT_RETRY_S = 900  # after YouTube couldn't be reached or failed
-YT_BUSY_S = 300  # after YouTube stayed busy through every try of one call
+YT_BUSY_S = 300  # after YouTube stayed busy through every try of one call, doubling with each busy pass after
+YT_BUSY_MAX_S = 3600  # to this at most
+YT_BUSY_BUDGET = 1500  # of a day's units, the most spent on calls YouTube answers busy before each is tried only once
 YT_REFUSED_IN_A_ROW = 3  # songs refused one after another, none going in between: the playlist's refusal, not theirs
 # YouTube's reasons for refusing a change that are about the playlist or the sign-in, not the video: the
 # pass ends on them, and no song is marked.
@@ -1709,6 +1711,7 @@ class Playlist:
         self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
         self.pause = time.sleep
         self.last_write = 0.0  # time.monotonic() of the last change sent
+        self.busy_passes = 0  # passes in a row that ended with YouTube busy
         self.status = {"state": "starting", "since": now_ms(), "error": "", "playlist": playlist, "inList": 0, "songs": 0}
 
     def note(self, state, error=""):
@@ -1716,22 +1719,29 @@ class Playlist:
             self.status = {**self.status, "state": state, "since": now_ms(), "error": error}
             log(f"youtube: {state}{': ' + error if error else ''}")
 
-    # The units spent today, Pacific time, kept in meta so a restart doesn't start the count again.
+    # The units spent today, Pacific time, kept in meta so a restart doesn't start the count again: all
+    # of them (yt_quota), and those YouTube answered busy (yt_busy).
     def today(self):
         return datetime.datetime.now(self.zone).date().isoformat()
 
-    def used(self):
+    def used(self, key="yt_quota"):
         try:
-            doc = json.loads(self.store.meta("yt_quota", "{}"))
+            doc = json.loads(self.store.meta(key, "{}"))
         except ValueError:
             doc = {}
         return doc.get("used", 0) if isinstance(doc, dict) and doc.get("day") == self.today() else 0
 
+    def add_used(self, key, units):
+        self.store.set_meta(key, json.dumps({"day": self.today(), "used": self.used(key) + units}))
+
     def spend(self, kind):
-        used = self.used()
-        if used + YT_COST[kind] > self.budget:
+        if self.used() + YT_COST[kind] > self.budget:
             raise OutOfQuota()
-        self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": used + YT_COST[kind]}))
+        self.add_used("yt_quota", YT_COST[kind])
+
+    def busy_spent(self):
+        """Whether today's share of units for busy answers is gone: then a call is tried once a pass."""
+        return self.used("yt_busy") >= YT_BUSY_BUDGET
 
     def until_reset(self):
         now = datetime.datetime.now(self.zone)
@@ -1741,7 +1751,7 @@ class Playlist:
     def call(self, kind, method, path, params=None, body=None):
         """YouTube's answer, with today's units counted. Changes are sent a second apart, and a call
         YouTube says to try again is tried again after a few seconds (a change only after a 409,
-        which means it wasn't made)."""
+        which means it wasn't made), until the day's share for busy answers is spent."""
         for attempt in range(1, YT_TRIES + 1):
             self.spend(kind)
             if method != "GET":
@@ -1753,7 +1763,9 @@ class Playlist:
                 if e.quota:
                     self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": self.budget}))
                     raise OutOfQuota() from e
-                again = e.busy and (method == "GET" or e.status == 409)
+                if e.busy:
+                    self.add_used("yt_busy", YT_COST[kind])
+                again = e.busy and (method == "GET" or e.status == 409) and not self.busy_spent()
                 if not again or attempt == YT_TRIES:
                     if method in ("POST", "PUT") and (e.maybe_made or e.reason == "invalidPlaylistItemPosition"):
                         # A video may have gone in or moved: the playlist is read again before the
@@ -1961,6 +1973,7 @@ class Playlist:
 
     def once(self):
         """One pass over every song; returns how long to wait before the next."""
+        busy, self.busy_passes = self.busy_passes, 0
         try:
             self.sync()
         except OutOfQuota:
@@ -1978,9 +1991,12 @@ class Playlist:
             if e.reason == "unreachable":
                 self.note("unreachable", str(e))
                 return YT_RETRY_S
-            if e.busy:  # still busy after its tries: the pass picks up where it stopped, in a few minutes
+            if e.busy:  # still busy after its tries: the pass picks up where it stopped, later each time
+                self.busy_passes = busy + 1
                 self.note("busy", str(e))
-                return YT_BUSY_S
+                if self.busy_spent():
+                    return YT_BUSY_MAX_S
+                return min(YT_BUSY_S * 2 ** busy, YT_BUSY_MAX_S)
             self.note("error", str(e))
             return YT_RETRY_S
         self.count()
