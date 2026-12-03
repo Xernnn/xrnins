@@ -161,13 +161,16 @@ always has.
   takes another link (youtu.be, watch, Shorts or YouTube Music): that video stays the song's even
   if it's renamed. Empty the field to search again; tick "Not in playlist" to leave the song out.
   A video taken out of the playlist on YouTube stays out, and shows as left out. ▷ is a video on
-  its way in, ! one YouTube won't take (deleted or made private before it went in, or a pasted
-  link that doesn't play), and ? a song nothing was found for.
+  its way in, ? a song nothing was found for, and ! one YouTube won't take or no longer has: deleted
+  or made private (before it went in, or after: the playlist is read every 6 hours, and such a
+  video comes out of it), a pasted link that doesn't play, or one YouTube refused, with its reason
+  ("Refused: …"). A song with ! waits for another link, or a rename, and the others carry on.
 - **The quota.** Google gives a project 10,000 units a day: a search costs 100 and each change to
   the playlist 50, so a new song costs 150. The server spends up to 9,000 a day, newest songs
   first, and carries on after midnight Pacific time (about 6pm in Sydney) when the day's run out:
   a list of 300 songs goes in over five or six days, after which a day's new song is a small part
-  of one day's units. "Playlist 120/313" above the songs says how far it's got.
+  of one day's units. While YouTube says it's busy, it's asked less and less often, and spends at
+  most about a quarter of a day's units on it, so the day's song still goes in once it answers. "Playlist 120/313" above the songs says how far it's got.
 - **The sign-in** is a Google OAuth refresh token kept under `"youtube"` in `bot.json`, beside the
   bots' tokens, readable only by you. If it stops working (you took the access back, or the
   Google project's app was left in testing, where sign-ins last 7 days), the page's banner says
@@ -251,7 +254,7 @@ The API, for completeness (all JSON):
 ## On the server
 
 It runs on the home server as the runit service `xrnins`, on port 5239, published at
-`/xrnins` through Tailscale Funnel. Version 1.1.2: `VERSION` in `server/xrnins.py`, which
+`/xrnins` through Tailscale Funnel. Version 1.1.3: `VERSION` in `server/xrnins.py`, which
 `xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
 until 30 November 2026. Its files:
 
@@ -269,7 +272,8 @@ until 30 November 2026. Its files:
   as it starts), `otherchat` (a message came from a chat other than bot.json's, until bot.json's
   own chat is heard from again), `unreachable`, `refused`. The playlist says `youtube: ok`, `quota`
   (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `busy` (YouTube said it's busy;
-  tried again in five minutes), `unreachable` or `error`. Every update a bot ignores is logged
+  tried again in five minutes, then ten, doubling to an hour, and once an hour after 1,500 units
+  of busy answers in a day), `unreachable` or `error`. Every update a bot ignores is logged
   with the chat it came from (`bot: update 812 from chat 4242 ignored: ...`), never with what it
   said, so a wrong chat id in bot.json shows the right one in the log.
 
@@ -335,7 +339,9 @@ Both bots have moved (November 2026). The steps are kept here for setting it up 
    deployment, Archive. Its address then answers nothing, so the URL in `code.gs` is dead.
 
 Add songs only through the bot between steps 3 and 4 if you're willing to import again; the import
-won't run over songs that are already there without `--replace`.
+won't run over songs that are already there without `--replace`. A replace keeps each song's video
+with the song (the same title and artists), whichever row of the sheet it's on now, and takes the
+videos of songs no longer in the file out of the playlist.
 
 ### The cover bot
 
@@ -389,7 +395,7 @@ cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (160 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+The first (168 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
 as an earlier run left it; the second (17) check the page's own arithmetic (`web/model.js`: the

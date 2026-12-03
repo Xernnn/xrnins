@@ -89,7 +89,7 @@ from xml.etree import ElementTree
 
 # The program's version: the README says it, `--version` prints it, and every answer's Server header
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 
 # ---- what the bot knows (as in code.gs) --------------------------------------------------------
 
@@ -1512,7 +1512,15 @@ YT_BUDGET = 9000  # of the 10,000 units a day, leaving room for youtube-login an
 YT_ZONE = "America/Los_Angeles"  # the quota starts again at midnight Pacific time
 YT_CHECK_S = 6 * 3600  # with nothing to do, the playlist is read again this often, for changes made on YouTube
 YT_RETRY_S = 900  # after YouTube couldn't be reached or failed
-YT_BUSY_S = 300  # after YouTube stayed busy through every try of one call
+YT_BUSY_S = 300  # after YouTube stayed busy through every try of one call, doubling with each busy pass after
+YT_BUSY_MAX_S = 3600  # to this at most
+YT_BUSY_BUDGET = 1500  # of a day's units, the most spent on calls YouTube answers busy before each is tried only once
+YT_REFUSED_IN_A_ROW = 3  # songs refused one after another, none going in between: the playlist's refusal, not theirs
+# YouTube's reasons for refusing a change that are about the playlist or the sign-in, not the video: the
+# pass ends on them, and no song is marked.
+YT_PLAYLIST_REFUSALS = frozenset({
+    "playlistNotFound", "playlistItemsNotAccessible", "playlistContainsMaximumNumberOfVideos", "playlistOperationUnsupported",
+    "manualSortRequired", "invalidPlaylistItemPosition", "insufficientPermissions", "forbiddenPlaylist", "signin", "token"})
 YT_TRIES = 3  # a call YouTube says to try again (409 "The operation was aborted", a 5xx on a read) gets this many
 YT_PAUSE_S = 5  # before the second try, twice this before the third
 YT_WRITE_GAP_S = 1.0  # at least this long between two changes to the playlist: changes close together get the 409
@@ -1627,6 +1635,13 @@ class YouTubeError(Exception):
     def quota(self):
         return self.reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded")
 
+    @property
+    def refused(self):
+        """Whether YouTube turned a change down for good, for a reason that may be the video's own (a
+        4xx that isn't about the sign-in, the quota, a busy playlist or the playlist itself)."""
+        return (400 <= self.status < 500 and self.status not in (401, 409, 429) and not self.quota
+                and self.reason not in YT_PLAYLIST_REFUSALS)
+
 
 class YouTubeApi:
     """YouTube's Data API as the owner: an access token from the refresh token youtube-login got,
@@ -1691,10 +1706,12 @@ class Playlist:
         self.zone = zone or load_zone(YT_ZONE) or datetime.timezone(datetime.timedelta(hours=-8))
         self.items = None  # [{"id", "video"}] in the playlist's order, as last read and since changed
         self.unsure = set()  # items whose removal YouTube may have made, though it answered a 5xx or nothing
+        self.refused = []  # [(song, video, note)] marked one after another with nothing going in between
         self.read_at = 0.0
         self.manual_sort = True  # False once YouTube says the playlist isn't in its own order
         self.pause = time.sleep
         self.last_write = 0.0  # time.monotonic() of the last change sent
+        self.busy_passes = 0  # passes in a row that ended with YouTube busy
         self.status = {"state": "starting", "since": now_ms(), "error": "", "playlist": playlist, "inList": 0, "songs": 0}
 
     def note(self, state, error=""):
@@ -1702,22 +1719,29 @@ class Playlist:
             self.status = {**self.status, "state": state, "since": now_ms(), "error": error}
             log(f"youtube: {state}{': ' + error if error else ''}")
 
-    # The units spent today, Pacific time, kept in meta so a restart doesn't start the count again.
+    # The units spent today, Pacific time, kept in meta so a restart doesn't start the count again: all
+    # of them (yt_quota), and those YouTube answered busy (yt_busy).
     def today(self):
         return datetime.datetime.now(self.zone).date().isoformat()
 
-    def used(self):
+    def used(self, key="yt_quota"):
         try:
-            doc = json.loads(self.store.meta("yt_quota", "{}"))
+            doc = json.loads(self.store.meta(key, "{}"))
         except ValueError:
             doc = {}
         return doc.get("used", 0) if isinstance(doc, dict) and doc.get("day") == self.today() else 0
 
+    def add_used(self, key, units):
+        self.store.set_meta(key, json.dumps({"day": self.today(), "used": self.used(key) + units}))
+
     def spend(self, kind):
-        used = self.used()
-        if used + YT_COST[kind] > self.budget:
+        if self.used() + YT_COST[kind] > self.budget:
             raise OutOfQuota()
-        self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": used + YT_COST[kind]}))
+        self.add_used("yt_quota", YT_COST[kind])
+
+    def busy_spent(self):
+        """Whether today's share of units for busy answers is gone: then a call is tried once a pass."""
+        return self.used("yt_busy") >= YT_BUSY_BUDGET
 
     def until_reset(self):
         now = datetime.datetime.now(self.zone)
@@ -1727,7 +1751,7 @@ class Playlist:
     def call(self, kind, method, path, params=None, body=None):
         """YouTube's answer, with today's units counted. Changes are sent a second apart, and a call
         YouTube says to try again is tried again after a few seconds (a change only after a 409,
-        which means it wasn't made)."""
+        which means it wasn't made), until the day's share for busy answers is spent."""
         for attempt in range(1, YT_TRIES + 1):
             self.spend(kind)
             if method != "GET":
@@ -1739,11 +1763,14 @@ class Playlist:
                 if e.quota:
                     self.store.set_meta("yt_quota", json.dumps({"day": self.today(), "used": self.budget}))
                     raise OutOfQuota() from e
-                again = e.busy and (method == "GET" or e.status == 409)
+                if e.busy:
+                    self.add_used("yt_busy", YT_COST[kind])
+                again = e.busy and (method == "GET" or e.status == 409) and not self.busy_spent()
                 if not again or attempt == YT_TRIES:
-                    if method in ("POST", "PUT") and e.maybe_made:
+                    if method in ("POST", "PUT") and (e.maybe_made or e.reason == "invalidPlaylistItemPosition"):
                         # A video may have gone in or moved: the playlist is read again before the
-                        # next change, and a video that went in is then found, not put in twice.
+                        # next change, and a video that went in is then found, not put in twice. (Or
+                        # the playlist is shorter than last read: videos were taken out on YouTube.)
                         self.items = None
                     raise
                 self.pause(YT_PAUSE_S * attempt)
@@ -1751,15 +1778,20 @@ class Playlist:
     # ---- what YouTube has --------------------------------------------------------------------------
 
     def read(self):
-        items, page = [], None
+        items, page, odd = [], None, set()
         while True:
-            params = {"part": "contentDetails", "playlistId": self.playlist, "maxResults": 50}
+            params = {"part": "contentDetails,status", "playlistId": self.playlist, "maxResults": 50}
             if page:
                 params["pageToken"] = page
             doc = self.call("list", "GET", "playlistItems", params)
             for it in doc.get("items") or []:
                 if isinstance(it, dict) and isinstance(it.get("id"), str):
-                    items.append({"id": it["id"], "video": str((it.get("contentDetails") or {}).get("videoId") or "")})
+                    details = it.get("contentDetails") if isinstance(it.get("contentDetails"), dict) else {}
+                    items.append({"id": it["id"], "video": str(details.get("videoId") or "")})
+                    # "Private video" or "Deleted video" in the playlist: not public or unlisted, no date.
+                    privacy = (it.get("status") or {}).get("privacyStatus") if isinstance(it.get("status"), dict) else None
+                    if privacy not in ("public", "unlisted") or not details.get("videoPublishedAt"):
+                        odd.add(it["id"])
             page = doc.get("nextPageToken")
             if not page:
                 break
@@ -1775,6 +1807,28 @@ class Playlist:
                 self.store.set_youtube(sid, item="", skip=1)
                 log(f"youtube: song {sid} was taken out of the playlist on YouTube; it stays out")
         self.unsure.clear()
+        self.find_gone(odd)
+
+    def find_gone(self, odd):
+        """Songs whose videos were made private or deleted after they went in: marked as unavailable,
+        so their ▶ goes, their items come out of the playlist, and they wait for a new video as one
+        that couldn't go in does. YouTube is asked about the videos whose items look so ([odd]), and
+        those it no longer shows are the gone ones (an owner's own private video it still shows)."""
+        listed = {it["id"]: it["video"] for it in self.items}
+        suspects = {sid: row for sid, row in self.store.youtube().items()
+                    if row["item"] in odd and listed.get(row["item"]) == row["video"] and row["video"]
+                    and not row["note"] and not row["skip"]}
+        if not suspects:
+            return
+        videos, seen = sorted({row["video"] for row in suspects.values()}), set()
+        for i in range(0, len(videos), 50):
+            doc = self.call("list", "GET", "videos", {"part": "status", "id": ",".join(videos[i:i + 50])})
+            seen |= {it.get("id") for it in doc.get("items") or [] if isinstance(it, dict)}
+        for sid, row in suspects.items():
+            if row["video"] in seen or self.moved_on(sid, row):
+                continue
+            self.store.set_youtube(sid, note="unavailable")
+            log(f"youtube: song {sid}'s video was made private or deleted; it comes out of the playlist")
 
     def search(self, song, query):
         doc = self.call("search", "GET", "search", {"part": "snippet", "type": "video", "maxResults": YT_RESULTS, "q": query})
@@ -1886,13 +1940,34 @@ class Playlist:
         try:
             item = self.insert(row["video"], self.place(sort_key(song), owners, songs))
         except YouTubeError as e:
-            if e.reason != "videoNotFound":  # deleted, or made private by whoever uploaded it
+            if not e.refused:
                 raise
+            self.refuse(sid, row["video"], e)
+            return
+        self.refused = []
+        self.store.set_youtube(sid, item=item)
+        log(f"youtube: Day {song['day']} is in the playlist")
+
+    def refuse(self, sid, video, e):
+        """Marks a song whose video YouTube won't take with why (! on the page), so the pass carries on
+        with the rest, and the song isn't tried again till it or its video changes. Several refused in
+        a row, with none going in between, are taken for the playlist refusing everything: those
+        marked are tried again later, and the pass ends."""
+        if e.reason == "videoNotFound":  # deleted, or made private by whoever uploaded it: the video's for sure
             self.store.set_youtube(sid, note="unavailable")
             log(f"youtube: song {sid}'s video can't go in: {e}")
             return
-        self.store.set_youtube(sid, item=item)
-        log(f"youtube: Day {song['day']} is in the playlist")
+        run = self.refused + [(sid, video, e.reason)]
+        if len(run) >= YT_REFUSED_IN_A_ROW:
+            for other, was, note in self.refused:
+                now = self.store.youtube_row(other)
+                if now and now["video"] == was and now["note"] == note:
+                    self.store.set_youtube(other, note="")
+            self.refused = run[-YT_REFUSED_IN_A_ROW:]
+            raise e
+        self.refused = run
+        self.store.set_youtube(sid, note=e.reason)
+        log(f"youtube: song {sid}'s video was refused, so it's left out: {e}")
 
     def moved_on(self, sid, row):
         """Whether the page changed the song's video while YouTube was being asked about the old one:
@@ -1925,6 +2000,7 @@ class Playlist:
 
     def once(self):
         """One pass over every song; returns how long to wait before the next."""
+        busy, self.busy_passes = self.busy_passes, 0
         try:
             self.sync()
         except OutOfQuota:
@@ -1942,9 +2018,12 @@ class Playlist:
             if e.reason == "unreachable":
                 self.note("unreachable", str(e))
                 return YT_RETRY_S
-            if e.busy:  # still busy after its tries: the pass picks up where it stopped, in a few minutes
+            if e.busy:  # still busy after its tries: the pass picks up where it stopped, later each time
+                self.busy_passes = busy + 1
                 self.note("busy", str(e))
-                return YT_BUSY_S
+                if self.busy_spent():
+                    return YT_BUSY_MAX_S
+                return min(YT_BUSY_S * 2 ** busy, YT_BUSY_MAX_S)
             self.note("error", str(e))
             return YT_RETRY_S
         self.count()
@@ -2144,9 +2223,44 @@ def cell(row, i):
     return "" if v is None else str(v).strip()
 
 
+def song_identity(song):
+    """What makes two songs the same song across an import: the title and artists, as matching reads them."""
+    return normalize_title(song["title"]), tuple(normalize_artist_list(song["artists"]))
+
+
+def keep_videos(store, before, tubes):
+    """After an import: each song's video (its row in the youtube table) given back to the same song,
+    which the sheet may have put on another row, so under another id. The same song on the same day
+    first, then on another day. A video whose song isn't in the file any more goes under an id no song
+    has (below 0), so the playlist's keeper takes it out, as for a deleted song. Returns (kept, out)."""
+    after = store.db.execute("SELECT id, title, artists, day FROM songs ORDER BY id").fetchall()
+    store.db.execute("DELETE FROM youtube")
+    left = {}  # identity -> [(old id, its day)] of the songs that had a video, not yet given back
+    for sid in sorted(tubes):
+        if sid in before:
+            left.setdefault(song_identity(before[sid]), []).append((sid, before[sid]["day"]))
+    given = {}
+    for same_day in (True, False):
+        for song in after:
+            olds = left.get(song_identity(song)) or []
+            match = next((o for o in olds if o[1] == song["day"] or not same_day), None)
+            if song["id"] not in given and match:
+                given[song["id"]] = tubes[match[0]]
+                olds.remove(match)
+    kept = {id(row) for row in given.values()}
+    gone = [row for row in tubes.values() if id(row) not in kept]
+    out = [row for row in gone if row["item"]]
+    rows = [(sid, row) for sid, row in given.items()] + [(-n, row) for n, row in enumerate(out, 1)]
+    for sid, row in rows:
+        store.db.execute(f"INSERT INTO youtube(song, {', '.join(YT_FIELDS)}, at) VALUES(?, {', '.join('?' * len(YT_FIELDS))}, ?)",
+                         (sid, *(row[k] for k in YT_FIELDS), row["at"]))
+    return len(given), len(out)
+
+
 def import_xlsx(store, path, replace=False):
     """Songs and OnHold from an export of the sheet. Each keeps its sheet row as its id, so the
-    buttons on the script's old messages still find it. Returns what was read, for the report."""
+    buttons on the script's old messages still find it, and its video, if the playlist found it one
+    (see keep_videos). Returns what was read, for the report."""
     sheets = {name.lower(): rows for name, rows in read_xlsx(path).items()}
     if "songs" not in sheets:
         raise SystemExit("no Songs sheet in that file")
@@ -2154,6 +2268,8 @@ def import_xlsx(store, path, replace=False):
         have = store.db.execute("SELECT (SELECT COUNT(*) FROM songs) + (SELECT COUNT(*) FROM holds)").fetchone()[0]
         if have and not replace:
             raise SystemExit(f"{store.path} already holds {have} songs and holds; add --replace to start over from the file")
+        before = {r["id"]: dict(r) for r in store.db.execute("SELECT id, title, artists, day FROM songs")}
+        tubes = {r["song"]: dict(r) for r in store.db.execute("SELECT * FROM youtube")}
         store.db.execute("DELETE FROM songs")
         store.db.execute("DELETE FROM holds")
         store.db.execute("DELETE FROM sqlite_sequence WHERE name IN ('songs', 'holds')")
@@ -2181,6 +2297,8 @@ def import_xlsx(store, path, replace=False):
             store.db.execute("INSERT INTO holds(id, title, artists, note, added, updated) VALUES(?,?,?,?,NULL,?)",
                              (number, title, cell(row, 1), cell(row, 2), stamp))
             report["holds"] += 1
+        report["videos"], report["videosOut"] = keep_videos(store, before, tubes)
+    store.dirty.set()
     return report
 
 
@@ -3125,6 +3243,8 @@ def main(argv=None):
         a = p.parse_args(argv[1:])
         r = import_xlsx(Store(os.path.expanduser(a.data)), a.file, a.replace)
         print(f"Imported {r['songs']} songs and {r['holds']} OnHold entries.")
+        if r["videos"] or r["videosOut"]:
+            print(f"Videos: {r['videos']} kept with their songs, {r['videosOut']} of songs no longer there to come out of the playlist.")
         if r["oddGenre"] or r["noDay"]:
             print(f"Of the songs, {r['oddGenre']} have a genre the bot doesn't know and {r['noDay']} have no day; "
                   "they're kept, and the page shows them.")

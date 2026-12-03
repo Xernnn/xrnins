@@ -110,12 +110,12 @@ export function videoOf(link) {
 
 export const watchLink = (video) => `https://www.youtube.com/watch?v=${video}`;
 
-// The mark beside a song for its video: in the playlist, found and on its way, left out, unavailable,
-// or nothing found. Null before it's been looked for.
+// The mark beside a song for its video: in the playlist, found and on its way, left out, unavailable or
+// refused by YouTube (with its reason), or nothing found. Null before it's been looked for.
 export function tubeMark(tube) {
   if (!tube) return null;
   if (tube.skip) return { mark: '–', state: 'out', label: 'Not in playlist' };
-  if (tube.note) return { mark: '!', state: 'bad', label: 'Video unavailable' };
+  if (tube.note) return { mark: '!', state: 'bad', label: tube.note === 'unavailable' ? 'Video unavailable' : `Refused: ${tube.note}` };
   if (tube.video) {
     const label = [tube.name, tube.channel].filter(Boolean).join(' · ') || tube.video;
     return tube.inList ? { mark: '▶', state: 'in', label } : { mark: '▷', state: 'next', label };

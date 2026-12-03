@@ -1300,7 +1300,9 @@ class FakeYouTube:
         self.items = []  # [{"id", "video"}], in the playlist's order
         self.results = {}  # what's searched -> [(video, title, channel)], YouTube's order
         self.videos = {}  # video -> (title, channel), for videos.list
-        self.gone = set()  # videos YouTube no longer has
+        self.gone = set()  # videos YouTube no longer has, or has made private: no one else can see them
+        self.privacy = {}  # video -> its privacy as a playlist item says it, when not "public"
+        self.refuse = {}  # video -> the YouTubeError an insert of it raises
         self.fail = {}  # (method, path) -> the YouTubeError it raises
         self.calls = []
         self.made = 0
@@ -1314,7 +1316,7 @@ class FakeYouTube:
             if params["playlistId"] != PLAYLIST:
                 raise x.YouTubeError(404, "playlistNotFound")
             start = int(params.get("pageToken") or 0)
-            doc = {"items": [{"id": it["id"], "contentDetails": {"videoId": it["video"]}} for it in self.items[start:start + 50]]}
+            doc = {"items": [self.item(it) for it in self.items[start:start + 50]]}
             if start + 50 < len(self.items):
                 doc["nextPageToken"] = str(start + 50)
             return doc
@@ -1322,13 +1324,18 @@ class FakeYouTube:
             return {"items": [{"id": {"kind": "youtube#video", "videoId": v}, "snippet": {"title": t, "channelTitle": c, "liveBroadcastContent": "none"}}
                               for v, t, c in self.results.get(params["q"], [])]}
         if (method, path) == ("GET", "videos"):
-            found = self.videos.get(params["id"])
-            return {"items": [{"id": params["id"], "snippet": {"title": found[0], "channelTitle": found[1]}}] if found else []}
+            known = {v: (t, c) for found in self.results.values() for v, t, c in found}
+            known.update(self.videos)
+            return {"items": [{"id": v, "snippet": {"title": known[v][0], "channelTitle": known[v][1]},
+                               "status": {"privacyStatus": self.privacy.get(v, "public")}}
+                              for v in params["id"].split(",") if v in known and v not in self.gone]}
         if (method, path) == ("POST", "playlistItems"):
             snippet = body["snippet"]
             video = snippet["resourceId"]["videoId"]
             if video in self.gone:
                 raise x.YouTubeError(404, "videoNotFound", "Video not found.")
+            if video in self.refuse:
+                raise self.refuse[video]
             self.made += 1
             item = {"id": f"item{self.made}", "video": video}
             at = snippet.get("position")
@@ -1346,6 +1353,15 @@ class FakeYouTube:
             self.items.insert(body["snippet"]["position"], found)
             return {"id": found["id"]}
         raise AssertionError(f"not a call the keeper makes: {method} {path}")
+
+    def item(self, it):
+        """A playlist item as YouTube lists it: a video gone private or deleted since has no date it
+        was published, and a privacy other than public."""
+        privacy = self.privacy.get(it["video"], "public")
+        details = {"videoId": it["video"]}
+        if privacy in ("public", "unlisted"):
+            details["videoPublishedAt"] = "2026-01-29T00:00:00Z"
+        return {"id": it["id"], "contentDetails": details, "status": {"privacyStatus": privacy}}
 
     def order(self):
         return [it["video"] for it in self.items]
@@ -1504,6 +1520,80 @@ class PlaylistKeeping(PlaylistBase):
         self.keeper.once()
         self.assertEqual((self.yt.order(), self.row(renamed)["note"], self.row(by_hand)["note"]), ([vid(22)], "", "unavailable"))
 
+    def test_a_video_youtube_refuses_is_marked_with_its_reason_and_the_rest_go_in(self):
+        # YouTube refused one insert with something other than videoNotFound, and the pass ended
+        # there, every pass: the older songs never went in, and each pass spent 50 units on it.
+        songs = [self.song(day) for day in (1, 2, 3)]
+        self.yt.refuse[vid(2)] = x.YouTubeError(400, "failedPrecondition", "Precondition check failed.")
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.assertEqual(self.yt.order(), [vid(1), vid(3)])
+        self.assertEqual(self.keeper.status["state"], "ok")
+        self.assertEqual((self.row(songs[1])["note"], self.row(songs[1])["item"]), ("failedPrecondition", ""))
+        self.assertEqual(x.youtube_view(self.row(songs[1]))["note"], "failedPrecondition")
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)  # not tried again
+        self.yt.videos[vid(20)] = ("Another Upload", "Alex Example")
+        self.store.set_youtube(songs[1]["id"], video=vid(20), name="", channel="", manual=1, skip=0, note="")  # pasted
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(20), vid(3)])
+
+    def test_the_playlist_refusing_every_video_isnt_put_on_the_songs(self):
+        # A refusal of the playlist itself (or one not known to be) would mark every song in turn:
+        # after a few in a row with nothing going in, it's taken as the playlist's, the songs it
+        # marked are tried again later, and the pass ends there.
+        songs = [self.song(day) for day in range(1, 7)]
+        for n in range(1, 7):
+            self.yt.refuse[vid(n)] = x.YouTubeError(403, "forbidden", "Forbidden")
+        self.assertEqual(self.keeper.once(), x.YT_RETRY_S)
+        self.assertEqual(self.keeper.status["state"], "error")
+        self.assertEqual(self.yt.count("POST", "playlistItems"), x.YT_REFUSED_IN_A_ROW)
+        for song in songs:
+            self.assertEqual((self.row(song) or {"note": ""})["note"], "", song["day"])
+        self.keeper.once()  # still refused: the first try ends the pass
+        self.assertEqual(self.yt.count("POST", "playlistItems"), x.YT_REFUSED_IN_A_ROW + 1)
+        self.yt.refuse.clear()
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(n) for n in range(1, 7)])
+        self.assertEqual(self.keeper.status["state"], "ok")
+
+    def test_the_playlists_own_refusals_end_the_pass_without_marking_a_song(self):
+        for reason in ("playlistContainsMaximumNumberOfVideos", "invalidPlaylistItemPosition"):
+            with self.subTest(reason=reason):
+                self.setUp()
+                song = self.song(1)
+                self.yt.refuse[vid(1)] = x.YouTubeError(400, reason)
+                self.keeper.once()
+                self.assertEqual(self.keeper.status["state"], "error")
+                self.assertEqual(self.row(song)["note"], "")
+                del self.yt.refuse[vid(1)]
+                self.keeper.once()
+                self.assertEqual((self.yt.order(), self.keeper.status["state"]), ([vid(1)], "ok"))
+                # A place past the end: the playlist was shorter than last read, so it's read again.
+                self.assertEqual(self.yt.count("GET", "playlistItems"), 2 if reason == "invalidPlaylistItemPosition" else 1)
+
+    def test_a_video_made_private_or_deleted_after_it_went_in_is_marked_and_taken_out(self):
+        # Only a video that couldn't go in, or a pasted one, was found to be gone: one made private
+        # or deleted after it was in the playlist kept its ▶ for good, as a "Private video" there.
+        songs = [self.song(day) for day in (1, 2, 3, 4)]
+        self.keeper.once()
+        self.yt.gone |= {vid(2), vid(3), vid(4)}
+        self.yt.privacy.update({vid(2): "private", vid(3): "privacyStatusUnspecified"})  # vid(4): not in the playlist's own word
+        self.yt.privacy[vid(1)] = "private"  # the owner's own upload, made private: they still see it
+        self.keeper.read_at -= x.YT_CHECK_S + 1  # the playlist is read again every 6 hours
+        searches = self.yt.count("GET", "search")
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.assertEqual(self.yt.order(), [vid(1), vid(4)])
+        self.assertEqual([self.row(s)["note"] for s in songs], ["", "unavailable", "unavailable", ""])
+        view = x.youtube_view(self.row(songs[1]))
+        self.assertEqual((view["note"], view["inList"]), ("unavailable", False))
+        self.assertEqual(self.yt.count("GET", "videos"), 1)  # the two that looked gone, in one call
+        self.assertEqual((self.keeper.status["state"], self.keeper.status["inList"]), ("ok", 2))
+        self.assertEqual(self.yt.count("GET", "search"), searches)  # it waits for a new link, as for one that can't go in
+        calls = len(self.yt.calls)
+        self.keeper.once()
+        self.assertEqual(len(self.yt.calls), calls)
+
     def test_videos_already_in_the_playlist_are_taken_and_the_rest_left_alone(self):
         self.yt.items = [{"id": "byhand1", "video": vid(70)}, {"id": "byhand2", "video": vid(2)}]
         self.song(1)
@@ -1566,6 +1656,34 @@ class PlaylistKeeping(PlaylistBase):
         del self.yt.fail[("POST", "playlistItems")]
         self.keeper.once()
         self.assertEqual((self.yt.order(), self.yt.count("GET", "search")), ([vid(1)], 1))
+
+    def test_a_youtube_that_stays_busy_is_asked_less_and_less_often(self):
+        self.song(1)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        waits = [self.keeper.once() for _ in range(6)]
+        self.assertEqual(waits, [x.YT_BUSY_S, 2 * x.YT_BUSY_S, 4 * x.YT_BUSY_S, 8 * x.YT_BUSY_S, x.YT_BUSY_MAX_S, x.YT_BUSY_MAX_S])
+        del self.yt.fail[("POST", "playlistItems")]
+        self.assertEqual(self.keeper.once(), x.YT_CHECK_S)
+        self.song(2)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        self.assertEqual(self.keeper.once(), x.YT_BUSY_S)  # busy again after a good pass: from the start
+
+    def test_a_busy_day_leaves_most_of_the_days_units(self):
+        # Each busy pass tried the change 3 times (150 units) and came back in 5 minutes: busy for
+        # 5 hours, the day's 9,000 were gone, and that day's new song waited for the next.
+        self.song(1)
+        self.yt.fail[("POST", "playlistItems")] = x.YouTubeError(409, "SERVICE_UNAVAILABLE", "The operation was aborted.")
+        waited = 0
+        while waited < 86400:
+            waited += self.keeper.once()
+            self.assertEqual(self.keeper.status["state"], "busy")
+        self.assertLessEqual(self.keeper.used(), x.YT_BUSY_BUDGET + 100 + 24 * 50 + 1)
+        posts = self.yt.count("POST", "playlistItems")
+        self.keeper.once()
+        self.assertEqual(self.yt.count("POST", "playlistItems"), posts + 1)  # past the busy budget: once a pass
+        del self.yt.fail[("POST", "playlistItems")]
+        self.keeper.once()
+        self.assertEqual((self.yt.order(), self.keeper.status["state"]), ([vid(1)], "ok"))
 
     def test_a_server_error_on_a_change_isnt_sent_twice(self):
         # After a 5xx the change may have been made: sending it again could put the video in twice.
@@ -1659,6 +1777,48 @@ class PlaylistKeeping(PlaylistBase):
         self.assertEqual(self.row(song)["video"], vid(80))
         self.keeper.once()
         self.assertEqual(self.yt.order(), [vid(80)])
+
+    def test_a_replacing_import_keeps_each_songs_video_with_the_song_not_its_id(self):
+        # A song's id is its row in the sheet, so a replace gives the ids to other songs when rows
+        # moved; the videos were kept by id: a video picked by hand went to the song on its old row.
+        path = os.path.join(self.folder, "export.xlsx")
+        head = [None, "Artist(s)", "Day No", "Genre"]
+        write_xlsx(path, {"Songs": {1: head, 2: ["Early One", "Someone", -5, "VPOP"], 3: ["Second", "Alex Example", 1, "USUK"],
+                                    4: ["Third", "Alex Example", 2, "VPOP"]}})
+        x.import_xlsx(self.store, path)
+        early, second, third = self.store.songs()
+        self.found(early, vid(11))
+        self.found(third, vid(13))
+        self.yt.videos[vid(30)] = ("Second (Picked By Hand)", "Alex Example")
+        self.store.set_youtube(second["id"], video=vid(30), manual=1)
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(11), vid(30), vid(13)])
+        # A row added above, and Third gone: every song is a row further down, or out.
+        write_xlsx(path, {"Songs": {1: head, 2: ["Inserted Above", "Someone", -6, "VPOP"], 3: ["Early One", "Someone", -5, "VPOP"],
+                                    4: ["Second", "Alex Example", 1, "USUK"]}})
+        report = x.import_xlsx(self.store, path, replace=True)
+        self.assertEqual((report["videos"], report["videosOut"]), (2, 1))
+        above = self.store.song(2)
+        self.found(above, vid(14))
+        searches = self.yt.count("GET", "search")
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(14), vid(11), vid(30)])
+        self.assertEqual((self.row(self.store.song(3))["video"], self.row(self.store.song(4))["video"]), (vid(11), vid(30)))
+        self.assertTrue(self.row(self.store.song(4))["manual"])
+        self.assertEqual(self.yt.count("GET", "search"), searches + 1)  # only the new song is searched
+        self.assertEqual(set(self.store.youtube()), {2, 3, 4})
+
+    def test_the_same_song_twice_keeps_each_days_video(self):
+        path = os.path.join(self.folder, "export.xlsx")
+        head = [None, "Artist(s)", "Day No", "Genre"]
+        write_xlsx(path, {"Songs": {1: head, 2: ["Again", "Alex Example", 1, "VPOP"], 3: ["Again", "Alex Example", 9, "VPOP"]}})
+        x.import_xlsx(self.store, path)
+        first, later = self.store.songs()
+        self.store.set_youtube(first["id"], video=vid(1), manual=1)
+        self.store.set_youtube(later["id"], video=vid(9), manual=1)
+        write_xlsx(path, {"Songs": {1: head, 2: ["Again", "Alex Example", 9, "VPOP"], 3: ["Again", "Alex Example", 1, "VPOP"]}})
+        x.import_xlsx(self.store, path, replace=True)
+        self.assertEqual({s["day"]: self.row(s)["video"] for s in self.store.songs()}, {1: vid(1), 9: vid(9)})
 
     def test_songs_changing_wake_it_and_holds_dont(self):
         song = self.store.add_song("Wake", "Alex Example", "VPOP", 1)

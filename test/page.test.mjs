@@ -168,7 +168,8 @@ test("a song's mark says where its video is", () => {
   assert.deepEqual(tubeMark(found), { mark: '▶', state: 'in', label: 'Made Up (Official Video) · Alex Example' });
   assert.equal(tubeMark({ ...found, inList: false }).mark, '▷');
   assert.equal(tubeMark({ ...found, skip: true }).state, 'out');
-  assert.equal(tubeMark({ ...found, note: 'unavailable' }).state, 'bad');
+  assert.deepEqual(tubeMark({ ...found, note: 'unavailable' }), { mark: '!', state: 'bad', label: 'Video unavailable' });
+  assert.deepEqual(tubeMark({ ...found, note: 'failedPrecondition' }), { mark: '!', state: 'bad', label: 'Refused: failedPrecondition' });
   assert.equal(tubeMark({ video: '', searched: true }).state, 'none');
   assert.equal(tubeMark({ video: '', searched: false }), null);
   assert.equal(tubeMark(undefined), null);
