@@ -2,7 +2,7 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, dashboard, failLabel, holdList, linkedVideo, playlistCount, secondClick, songList, tubeChange, tubeLabel, tubeMark,
+  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedVideo, playlistCount, secondClick, songList, tubeChange, tubeLabel, tubeMark,
   watchLink,
 } from './model.js';
 
@@ -189,9 +189,12 @@ async function load() {
 
 function showBot(status) {
   const banner = $('#bot');
-  const words = [botLabel(status), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
+  const words = [botLabel(status), coverLabel(status.covers), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
   banner.hidden = !words;
   if (words) banner.textContent = words;
+  const figure = coverFigure(status.covers);
+  $('#covers').hidden = !figure;
+  $('#covers').textContent = figure || '';
 }
 
 function render() {

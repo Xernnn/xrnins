@@ -418,7 +418,7 @@ button.link {
   .top .logo { width: 20px; height: 20px; }
   .top h1 { font-size: 16px; }
   /* Find takes the room the counts had: each tab says its own count above its rows. */
-  .top #counts, .top .spacer { display: none; }
+  .top #counts, .top #covers, .top .spacer { display: none; }
   .find-all { flex: 1 1 auto; min-width: 0; }
   .frozen { padding: 8px 10px; }
   .sheet-title { font-size: 18px; margin-bottom: 6px; }
