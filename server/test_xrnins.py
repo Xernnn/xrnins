@@ -2754,6 +2754,28 @@ class Page(unittest.TestCase):
         code, doc = self.call("GET", "/api/status")
         self.assertEqual((code, doc["state"]), (200, "off"))
         self.assertEqual((doc["covers"]["send"]["state"], doc["covers"]["bot"]["state"]), ("missing", "starting"))
+        # The day due by now and the last cover there is, so the page can say it's behind or running out.
+        os.makedirs(covers.folder, exist_ok=True)
+        self.addCleanup(shutil.rmtree, covers.folder)
+        for day in (295, 296, 600):
+            with open(os.path.join(covers.folder, f"Day_{day}.png"), "wb") as f:
+                f.write(PNG)
+        with mock.patch.object(x.Covers, "now", return_value=at("2026-11-18 15:20")):  # 2:20am on the 19th
+            send = self.call("GET", "/api/status")[1]["covers"]["send"]
+        self.assertEqual((send["due"], send["last"]), (295, 600))
+        self.assertEqual(x.cover_due(at("2026-11-18 15:14")), 294)  # 2:14am: the day before's is the one due
+
+    def test_covers_with_no_bot_to_send_them_are_said_and_none_are_said_of_nothing(self):
+        folder = os.path.join(self.folder, "covers-off")
+        x.Handler.app["coversFolder"] = folder
+        self.addCleanup(x.Handler.app.pop, "coversFolder")
+        self.assertNotIn("covers", self.call("GET", "/api/status")[1])  # never had the bot
+        os.makedirs(folder)
+        self.addCleanup(shutil.rmtree, folder)
+        with open(os.path.join(folder, "Day_9000.png"), "wb") as f:
+            f.write(PNG)
+        covers = self.call("GET", "/api/status")[1]["covers"]
+        self.assertEqual((covers["bot"]["state"], covers["send"]["state"], covers["send"]["last"]), ("off", "off", 9000))
 
     def test_a_songs_video_is_set_by_hand_left_out_or_searched_again(self):
         song = self.store.add_song("Hand Picked", "Alex Example", "VPOP", 3)

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  botLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
+  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
   linkedVideo, tubeMark, videoOf,
 } from '../web/model.js';
 
@@ -208,4 +208,27 @@ test('a YouTube link pasted as a title names its video, and a title of 11 letter
   }
   for (const text of ['https://www.youtube.com/@madeup', 'https://www.youtube.com/playlist?list=PLmadeup0000001']) assert.equal(linkedVideo(text), '', text);
   for (const text of ['Butterflies', 'madeup00001', 'https://example.com/watch?v=madeup00001', '']) assert.equal(linkedVideo(text), null, text);
+});
+
+test('the banner says when the Daily Story Bot is off, refused or behind, and nothing when it is on time', () => {
+  const send = { state: 'ok', sent: 308, due: 308, last: 600, error: '' };
+  assert.equal(coverLabel(undefined), null, 'no covers on this server');
+  assert.equal(coverLabel({ bot: { state: 'ok' }, send }), null, 'on time');
+  assert.equal(coverLabel({ bot: { state: 'starting' }, send: { ...send, state: 'starting' } }), null);
+  assert.equal(coverLabel({ bot: { state: 'off' }, send: { state: 'off', sent: 300, due: 308, last: 600 } }), 'Covers bot off');
+  assert.equal(coverLabel({ bot: { state: 'refused', error: '401: Unauthorized' }, send }), 'Covers bot: Telegram refused it: 401: Unauthorized');
+  assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, state: 'refused', error: '400: Bad Request' } }), 'Cover refused: 400: Bad Request');
+  assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, sent: 307 } }), 'Cover not sent: Day 308');
+  assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, sent: 0 } }), null, 'a first start has sent nothing yet');
+  assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, state: 'missing' } }), 'Cover missing: Day 308');
+  assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, state: 'low', last: 320 } }), 'Covers end at Day 320 · 12 left');
+  // The same fault in both halves is said once.
+  assert.equal(coverLabel({ bot: { state: 'nochat' }, send: { ...send, state: 'nochat' } }), 'Covers bot off: no chat in bot.json');
+});
+
+test("the covers' runway is a figure: the last cover's day and the days left to it", () => {
+  assert.equal(coverFigure({ bot: { state: 'ok' }, send: { state: 'ok', sent: 308, due: 308, last: 600 } }), 'Covers to Day 600 · 292 left');
+  assert.equal(coverFigure({ bot: { state: 'ok' }, send: { state: 'missing', sent: 610, due: 610, last: 600 } }), 'Covers to Day 600 · 0 left');
+  assert.equal(coverFigure({ bot: { state: 'ok' }, send: { state: 'ok', sent: 308, last: null } }), null);
+  assert.equal(coverFigure(undefined), null);
 });

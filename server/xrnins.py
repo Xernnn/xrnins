@@ -12,8 +12,9 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
     DELETE /session                 signs this browser out, and ends its cookie on every server
     GET    /api/data                every song and OnHold entry, the genres and their colours, and
                                     each song's video once a playlist is set up
-    GET    /api/status              whether each bot is reaching Telegram, the last cover sent and the
-                                    days of covers after it, and how the YouTube playlist is doing
+    GET    /api/status              whether each bot is reaching Telegram, the last cover sent, the one
+                                    due by now and the last there is, and how the YouTube playlist is
+                                    doing
     POST   /api/songs               {title, artists, genre, day?, fromHold?, video?}: day defaults to the
                                     next; video, a YouTube link, is the song's from the start
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
@@ -129,6 +130,7 @@ COVER_MAX_BYTES = 10 * 1024 * 1024  # the most Telegram takes for a photo
 COVER_RETRY_S, COVER_RETRY_MAX_S = 300, 1800  # after a cover didn't go: 5 min, doubling to half an hour
 COVER_WARN_DAYS = 30  # from this many days before the last cover, each day's send says so
 COVER_CAPTION_MAX = 1024  # the most Telegram takes for a photo's caption
+COVER_LATE_S = 15 * 60  # a cover not sent this long after 2am is behind, and the page says so
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 COVER_COMMANDS = [
     {"command": "sendnow", "description": "Gửi ảnh của hôm nay ngay"},
@@ -1403,6 +1405,25 @@ def cover_day(date):
     return COVER_EPOCH_DAY + (date - COVER_EPOCH).days
 
 
+def cover_due(now):
+    """The last day whose 2am cover should have gone by [now] (Sydney's clock), a quarter of an hour late."""
+    return cover_day((now - datetime.timedelta(hours=COVER_AT[0], minutes=COVER_AT[1], seconds=COVER_LATE_S)).date())
+
+
+def covers_off(folder, store, now=None):
+    """What /api/status says of the covers when no Daily Story Bot is set up: None when there are no
+    covers to send either (a server that never had the bot), else that they're due and nothing sends them."""
+    zone = load_zone(COVER_ZONE)
+    days = cover_days(folder) if folder else []
+    if zone is None or not days:
+        return None
+    due = cover_due(now or datetime.datetime.now(zone))
+    if days[-1] < due:
+        return None
+    return {"bot": {"state": "off", "error": 'no "covers" bot in bot.json'},
+            "send": {"state": "off", "sent": int_or(store.meta("cover_day"), 0), "due": due, "last": days[-1]}}
+
+
 def cover_file(day):
     return f"Day_{day}.png"
 
@@ -1471,6 +1492,15 @@ class Covers:
             return True
         self.note(*self.runway(day))
         return True
+
+    def view(self, now=None):
+        """Its status as /api/status gives it: with the day whose cover is due by now ("due", so a page
+        can tell a cover that didn't go) and the last cover there is ("last")."""
+        days = cover_days(self.folder)
+        out = {**self.status, "last": days[-1] if days else None}
+        if self.zone is not None:
+            out["due"] = cover_due(now or self.now())
+        return out
 
     def caption(self, day):
         """ "Day 308's cover · Title — Artist ▶": the cover and that day's song (the cover count and the
@@ -3244,7 +3274,9 @@ class Handler(BaseHTTPRequestHandler):
                 status = dict(self.app["poller"].status) if self.app["poller"] else {"state": "off", "error": "no bot token"}
                 if self.app.get("covers"):
                     covers, poller = self.app["covers"]
-                    status["covers"] = {"bot": poller.status, "send": covers.status}
+                    status["covers"] = {"bot": poller.status, "send": covers.view()}
+                elif covers_off(self.app.get("coversFolder"), store):
+                    status["covers"] = covers_off(self.app.get("coversFolder"), store)
                 if self.app.get("youtube"):
                     status["youtube"] = self.app["youtube"].status
                 return self.send_json(status)
@@ -3504,7 +3536,8 @@ def serve(args):
         poller.bot.videos = videos
     Handler.app = {"store": store, "login": Login(os.path.expanduser(args.users)), "poller": poller,
                    "covers": start_covers(store, conf, os.path.expanduser(args.data), token),
-                   "youtube": keeper, "videos": videos, "web": os.path.expanduser(args.web)}
+                   "youtube": keeper, "videos": videos, "web": os.path.expanduser(args.web),
+                   "coversFolder": os.path.join(os.path.expanduser(args.data), "covers")}
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
     log(f"xrnins on http://{args.host}:{args.port}, data in {store.path}")
