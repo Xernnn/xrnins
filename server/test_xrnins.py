@@ -605,6 +605,35 @@ class Covering(unittest.TestCase):
         self.covers.tick(at("2027-04-03 16:00"))
         self.assertEqual(self.photos(), [f"Day {spring}'s cover", f"Day {autumn}'s cover"])
 
+    def test_the_cover_comes_with_its_days_song_and_its_video(self):
+        # The cover count and the song days are one count: Day 295 is 19 Nov in both.
+        self.cover(295)
+        self.cover(296)
+        self.store.add_song("Glass <Garden>", "Alex Example, Sam Sample", "VPOP", 294)
+        one = self.store.add_song("Paper & Lanterns", "Alex Example", "VPOP", 295)
+        self.store.set_youtube(one["id"], video="madeup00001", name="Paper Lanterns", item="item1")
+        self.covers.tick(at("2026-11-18 15:00"))
+        sent = self.tg.sent("sendPhoto")[-1]
+        self.assertEqual(sent["parse_mode"], "HTML")
+        self.assertEqual(sent["caption"], "Day 295's cover · Paper &amp; Lanterns — Alex Example "
+                                          '<a href="https://www.youtube.com/watch?v=madeup00001">▶</a>')
+        # Two songs on one day both come; one left out of the playlist, or whose video is gone, has no ▶.
+        two = self.store.add_song("Low Tide", "Sam Sample", "USUK", 296)
+        three = self.store.add_song("High Tide", "Sam Sample", "USUK", 296)
+        self.store.set_youtube(two["id"], video="madeup00002", skip=1)
+        self.store.set_youtube(three["id"], video="madeup00003", note="unavailable")
+        self.covers.tick(at("2026-11-19 15:00"))
+        self.assertEqual(self.photos()[-1], "Day 296's cover · Low Tide — Sam Sample · High Tide — Sam Sample")
+
+    def test_a_long_caption_stops_before_telegrams_limit(self):
+        self.cover(295)
+        for i in range(5):
+            self.store.add_song(f"{i}" + "t" * 199, "a" * 300, "VPOP", 295)
+        self.covers.tick(at("2026-11-18 15:00"))
+        caption = self.photos()[0]
+        self.assertLessEqual(len(caption), x.COVER_CAPTION_MAX)
+        self.assertEqual(caption.count(" — "), 1)
+
     def test_a_server_down_at_2am_sends_todays_when_back_and_never_an_old_one(self):
         self.cover(294)
         self.cover(295)
