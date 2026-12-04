@@ -68,6 +68,16 @@ export function secondClick(last, key, now) {
   return Boolean(last) && last.key === key && now - last.at < DOUBLE_MS;
 }
 
+// The page reloads its songs when it's shown again (the tab or the hub window gets focus), so a song
+// added through the bot shows without a reload: unless a row is open being fixed, which a reload would
+// close with what was typed in it, or a load is under way or was moments ago (focus and visibility
+// often come together).
+export const REFRESH_GAP_MS = 2000;
+
+export function shouldRefresh({ hidden, shown, editing, loading, last, now }) {
+  return !hidden && shown && !editing && !loading && now - last >= REFRESH_GAP_MS;
+}
+
 // A short label for a request that failed with HTTP [status], or with none when the server
 // couldn't be reached at all: the page shows it in place of the songs, which it can't show.
 export function failLabel(status) {

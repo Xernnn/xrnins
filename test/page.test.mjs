@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
-  linkedVideo, tubeMark, videoOf,
+  linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
 } from '../web/model.js';
 
 const GENRES = ['VPOP', 'USUK', 'JPOP', 'MISC', 'KPOP', 'GAME', 'INST', 'VOCALOID'];
@@ -231,4 +231,15 @@ test("the covers' runway is a figure: the last cover's day and the days left to 
   assert.equal(coverFigure({ bot: { state: 'ok' }, send: { state: 'missing', sent: 610, due: 610, last: 600 } }), 'Covers to Day 600 · 0 left');
   assert.equal(coverFigure({ bot: { state: 'ok' }, send: { state: 'ok', sent: 308, last: null } }), null);
   assert.equal(coverFigure(undefined), null);
+});
+
+test('the page reloads when shown again, unless a row is open, a load is under way or one has just been', () => {
+  const at = { hidden: false, shown: true, editing: false, loading: false, last: 0, now: 10000 };
+  assert.equal(shouldRefresh(at), true);
+  assert.equal(shouldRefresh({ ...at, hidden: true }), false, 'still hidden');
+  assert.equal(shouldRefresh({ ...at, shown: false }), false, 'signed out, or the failure screen');
+  assert.equal(shouldRefresh({ ...at, editing: true }), false, 'a row being fixed keeps what was typed');
+  assert.equal(shouldRefresh({ ...at, loading: true }), false);
+  assert.equal(shouldRefresh({ ...at, last: at.now - REFRESH_GAP_MS + 1 }), false, 'focus and visibility together load once');
+  assert.equal(shouldRefresh({ ...at, last: -Infinity }), true);
 });

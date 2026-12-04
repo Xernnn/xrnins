@@ -2,8 +2,8 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedVideo, playlistCount, secondClick, songList, tubeChange, tubeLabel, tubeMark,
-  watchLink,
+  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedVideo, playlistCount, secondClick, shouldRefresh, songList,
+  tubeChange, tubeLabel, tubeMark, watchLink,
 } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -133,6 +133,15 @@ function showFailure(err) {
 
 $('#retry').addEventListener('click', () => load());
 
+// Shown again (the tab, or the hub window it lives in, gets focus): the songs the bot added since.
+function refresh() {
+  if (shouldRefresh({ hidden: document.hidden, shown: !$('#app').hidden, editing: open !== null, loading, last: loadedAt, now: performance.now() })) {
+    load({ quiet: true });
+  }
+}
+document.addEventListener('visibilitychange', refresh);
+window.addEventListener('focus', refresh);
+
 $('#signin').addEventListener('submit', async (e) => {
   e.preventDefault();
   const form = e.currentTarget;
@@ -157,12 +166,21 @@ $('#signout').addEventListener('click', async () => {
 
 // ---- loading -----------------------------------------------------------------------------------
 
-async function load() {
+let loading = false;
+let loadedAt = -Infinity;
+
+// [quiet]: a reload on its own (the page shown again), which leaves the songs on show if the server
+// can't be reached for a moment; a missing sign-in still asks for one.
+async function load({ quiet = false } = {}) {
+  loading = true;
   try {
     data = await api('api/data');
   } catch (err) {
-    if (!(err instanceof Stop)) showFailure(err);
+    if (!(err instanceof Stop) && !quiet) showFailure(err);
     return;
+  } finally {
+    loading = false;
+    loadedAt = performance.now();
   }
   $('#signin').hidden = true;
   $('#failed').hidden = true;
