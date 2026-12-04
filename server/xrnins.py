@@ -683,7 +683,7 @@ class Bot:
 
         if command == "start":
             self.store.clear_state(user)
-            self.send(chat, "Chào bạn! 🎵\nGửi tên bài hát bất kỳ để thêm (Tên ⏎ Artist ⏎ Genre), hoặc dùng lệnh:\n\n"
+            self.send(chat, "Chào bạn! 🎵\nGửi tên bài hát bất kỳ để thêm (Tên ⏎ Artist ⏎ Genre), hoặc link YouTube của bài, hoặc dùng lệnh:\n\n"
                             "/add — thêm bài mới\n/hold — đưa bài vào OnHold\n/search — tìm theo tên, artist, genre hoặc \"day 26\"\n"
                             "/stats — thống kê & quản lý OnHold\n/remind — nhắc khi ngày mai chưa có bài\n/cancel — huỷ thao tác đang dở")
             return
