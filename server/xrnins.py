@@ -124,6 +124,7 @@ COVER_NAME = re.compile(r"Day_([0-9]{1,6})\.png")
 COVER_MAX_BYTES = 10 * 1024 * 1024  # the most Telegram takes for a photo
 COVER_RETRY_S, COVER_RETRY_MAX_S = 300, 1800  # after a cover didn't go: 5 min, doubling to half an hour
 COVER_WARN_DAYS = 30  # from this many days before the last cover, each day's send says so
+COVER_CAPTION_MAX = 1024  # the most Telegram takes for a photo's caption
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 COVER_COMMANDS = [
     {"command": "sendnow", "description": "Gửi ảnh của hôm nay ngay"},
@@ -1318,7 +1319,7 @@ class Covers:
             self.send(f"⚠️ Không tìm thấy ảnh cho hôm nay: <b>{name}</b>\nBạn hãy chép thêm ảnh lên server nhé.")
             self.note("missing", f"no {name} in {self.folder}")
             return True
-        r = self.tg.upload("sendPhoto", {"chat_id": self.chat.id, "caption": f"Day {day}'s cover"},
+        r = self.tg.upload("sendPhoto", {"chat_id": self.chat.id, "caption": self.caption(day), "parse_mode": "HTML"},
                            "photo", name, content)
         if r is None:
             self.note("unreachable", "Telegram didn't answer")
@@ -1335,6 +1336,24 @@ class Covers:
             return True
         self.note(*self.runway(day))
         return True
+
+    def caption(self, day):
+        """ "Day 308's cover · Title — Artist ▶": the cover and that day's song (the cover count and the
+        song days are one count) in one message, with a link to the song's video when it has one that
+        plays. Songs that would pass Telegram's 1,024 characters are left off."""
+        tubes = self.store.youtube()
+        said = f"Day {day}'s cover"
+        for s in self.store.rows(f"SELECT {SONG_FIELDS} FROM songs WHERE day = ? ORDER BY id", (day,)):
+            if not s["title"].strip():
+                continue
+            line = f"{esc(s['title'].strip())} — {esc(s['artists'].strip())}"
+            tube = tubes.get(s["id"])
+            if tube and tube["video"] and not tube["skip"] and not tube["note"]:
+                line += f' <a href="https://www.youtube.com/watch?v={tube["video"]}">▶</a>'
+            if len(said) + 3 + len(line) > COVER_CAPTION_MAX:
+                break
+            said += " · " + line
+        return said
 
     def runway(self, day):
         """("ok",), or ("low", why) when the covers end within COVER_WARN_DAYS of Day <day>: the
