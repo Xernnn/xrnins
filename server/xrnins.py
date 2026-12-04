@@ -112,6 +112,7 @@ COMMANDS = [
     {"command": "hold", "description": "Đưa bài vào OnHold"},
     {"command": "search", "description": 'Tìm theo tên, artist, genre hoặc "day 26"'},
     {"command": "stats", "description": "Thống kê & quản lý OnHold"},
+    {"command": "remind", "description": "Nhắc khi ngày mai chưa có bài"},
     {"command": "cancel", "description": "Huỷ thao tác đang dở"},
     {"command": "start", "description": "Hướng dẫn sử dụng"},
 ]
@@ -594,6 +595,10 @@ class Bot:
         self.store = store
         self.tg = tg
         self.chat = Chat(allowed_chat, "in bot.json", "bot")
+        self.zone = load_zone(COVER_ZONE)  # the owner's: the reminder's hour is on their clock
+
+    def now(self):
+        return datetime.datetime.now(self.zone)
 
     # -- sending, as the script's helpers did --
 
@@ -669,7 +674,7 @@ class Bot:
             self.store.clear_state(user)
             self.send(chat, "Chào bạn! 🎵\nGửi tên bài hát bất kỳ để thêm (Tên ⏎ Artist ⏎ Genre), hoặc dùng lệnh:\n\n"
                             "/add — thêm bài mới\n/hold — đưa bài vào OnHold\n/search — tìm theo tên, artist, genre hoặc \"day 26\"\n"
-                            "/stats — thống kê & quản lý OnHold\n/cancel — huỷ thao tác đang dở")
+                            "/stats — thống kê & quản lý OnHold\n/remind — nhắc khi ngày mai chưa có bài\n/cancel — huỷ thao tác đang dở")
             return
         if command == "cancel":
             self.store.clear_state(user)
@@ -686,6 +691,15 @@ class Bot:
         if command == "stats":
             self.store.clear_state(user)
             self.send_inline(chat, self.stats_header(), stats_menu())
+            return
+        if command == "remind":
+            self.store.clear_state(user)
+            hour = int_or(rest, -1) if rest.isdigit() else (None if rest.lower() in ("off", "tắt") else -1)
+            if rest and (hour is None or 0 <= hour <= 23):
+                self.set_reminder(hour)
+                self.send(chat, reminder_text(hour))
+            else:
+                self.send_inline(chat, reminder_text(remind_hour(self.store)), reminder_buttons(remind_hour(self.store)))
             return
         if command == "add":
             self.store.clear_state(user)
@@ -706,7 +720,7 @@ class Bot:
             return
         # A mistyped command ("/serch Em") would otherwise be added as a song called "/serch Em".
         if text.startswith("/"):
-            self.send(chat, "❓ Không có lệnh này. Dùng /add, /hold, /search, /stats hoặc /cancel.")
+            self.send(chat, "❓ Không có lệnh này. Dùng /add, /hold, /search, /stats, /remind hoặc /cancel.")
             return
 
         if state:
@@ -817,6 +831,13 @@ class Bot:
         if data == "stats_menu":
             self.edit_inline(chat, msg, self.stats_header(), stats_menu())
             return None
+        if data.startswith("remind_"):
+            hour = None if data == "remind_off" else int_or(data[7:], -1)
+            if hour is not None and not 0 <= hour <= 23:
+                return "⚠️ Nút này đã cũ, hãy mở lại menu."
+            self.set_reminder(hour)
+            self.edit(chat, msg, reminder_text(hour))
+            return None
         if data == "stats_genre":
             self.edit_inline(chat, msg, self.genre_board(), [[BACK_TO_STATS]])
             return None
@@ -872,6 +893,15 @@ class Bot:
             return None
 
         return "⚠️ Nút này đã cũ, hãy mở lại menu."
+
+    def set_reminder(self, hour):
+        """Sets the hour of the reminder (None turns it off). An hour already past today starts
+        tomorrow: picked at 10:30pm, a 9pm reminder doesn't go at once."""
+        self.store.set_meta("remind_hour", "" if hour is None else hour)
+        if hour is not None:
+            now = self.now()
+            if now.hour >= hour:
+                self.store.set_meta("remind_day", max(cover_day(now.date()) + 1, int_or(self.store.meta("remind_day"), 0)))
 
     @staticmethod
     def by_ref(find, ref):
@@ -1094,6 +1124,21 @@ def stats_menu():
     ]
 
 
+def remind_hour(store):
+    """The hour (0-23, the owner's clock) of the reminder that tomorrow has no song, or None when it's off."""
+    hour = int_or(store.meta("remind_hour", ""), -1)
+    return hour if 0 <= hour <= 23 else None
+
+
+def reminder_text(hour):
+    return "⏰ Nhắc bài: tắt" if hour is None else f"⏰ Nhắc bài: {hour:02d}:00"
+
+
+def reminder_buttons(hour):
+    hours = [{"text": f"{'• ' if h == hour else ''}{h:02d}", "callback_data": f"remind_{h}"} for h in range(24)]
+    return [hours[i:i + 6] for i in range(0, 24, 6)] + [[{"text": "Tắt", "callback_data": "remind_off"}]]
+
+
 def added_text(song):
     return (f"✅ Đã thêm bài mới:\n🎵 <b>{esc(song['title'])}</b>\n👤 {esc(song['artists'])}\n"
             f"📅 Day {esc(song['day'])} | {esc(song['genre'])}")
@@ -1249,6 +1294,47 @@ class Poller:
                 wait = 15
             if wait:
                 time.sleep(wait)
+
+
+# ---- the reminder ------------------------------------------------------------------------------------
+
+class Reminder:
+    """Once a day, at the hour /remind picked on the owner's clock, the song bot says so if no song has
+    tomorrow's day number yet: a daily list lives on not missing a day. The day numbers are the
+    covers' (Day 308 is 2 Dec). A server that was off at the hour says it when it's back, that day."""
+
+    def __init__(self, store, bot, zone=None):
+        self.store = store
+        self.bot = bot
+        self.zone = zone or load_zone(COVER_ZONE)
+
+    def tick(self, now=None):
+        """Says it if it's time; returns how long to wait before looking again."""
+        hour = remind_hour(self.store)
+        if hour is None:
+            return 60
+        if self.zone is None or self.bot.chat.problem():
+            return 3600  # the poller and the cover bot already say why
+        now = now or datetime.datetime.now(self.zone)
+        tomorrow = cover_day(now.date()) + 1
+        if now.hour < hour or int_or(self.store.meta("remind_day"), 0) >= tomorrow:
+            return 60
+        if not any(s["day"] == tomorrow and s["title"].strip() for s in self.store.songs()):
+            r = self.bot.tg.call("sendMessage", {"chat_id": self.bot.chat.id, "text": f"⏰ Day {tomorrow} chưa có bài."})
+            code = (r or {}).get("error_code")
+            if r is None or code == 429 or (isinstance(code, int) and code >= 500):
+                return 300
+        self.store.set_meta("remind_day", tomorrow)
+        return 60
+
+    def run(self):
+        while True:
+            try:
+                wait = self.tick()
+            except Exception as e:  # noqa: BLE001 - like the bots, the loop outlives anything one tick does
+                log(f"reminder: {type(e).__name__}: {e}")
+                wait = 300
+            time.sleep(wait)
 
 
 # ---- the daily cover -------------------------------------------------------------------------------
@@ -3240,6 +3326,7 @@ def serve(args):
     if token:
         poller = Poller(store, Bot(store, Telegram(token), conf.get("chat")))
         threading.Thread(target=poller.run, daemon=True).start()
+        threading.Thread(target=Reminder(store, poller.bot).run, daemon=True).start()
     else:
         log(f"no bot token in {args.config}: the page runs, the bot doesn't")
     Handler.app = {"store": store, "login": Login(os.path.expanduser(args.users)), "poller": poller,

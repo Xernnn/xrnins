@@ -387,6 +387,91 @@ class Stats(Base):
         self.assertIn("Artist Leaderboard — JPOP", self.tg.last_text())
 
 
+class Reminding(Base):
+    """Once a day, at an hour the owner picks with /remind, the song bot says so if tomorrow has no song."""
+
+    def setUp(self):
+        super().setUp()
+        self.reminder = x.Reminder(self.store, self.bot, SYDNEY)
+        self.clock = mock.patch.object(self.bot, "now", return_value=at("2026-11-19 01:00"))  # noon on the 19th
+        self.clock.start()
+        self.addCleanup(self.clock.stop)
+
+    def reminders(self):
+        return [p["text"] for p in self.tg.sent("sendMessage") if p["text"].startswith("⏰ Day")]
+
+    def test_it_is_off_till_an_hour_is_picked(self):
+        self.assertEqual(self.reminder.tick(at("2026-11-19 10:00")), 60)
+        self.assertEqual(self.reminders(), [])
+
+    def test_at_the_hour_picked_it_says_tomorrow_has_no_song_once(self):
+        # 19 Nov is Day 295, so tomorrow is Day 296.
+        self.say("/remind 21")
+        self.assertEqual(self.store.meta("remind_hour"), "21")
+        self.assertIn("21:00", self.tg.last_text())
+        self.song("Today's", "Alex Example", day=295)
+        self.reminder.tick(at("2026-11-19 09:59"))  # 8:59pm in Sydney
+        self.assertEqual(self.reminders(), [])
+        self.reminder.tick(at("2026-11-19 10:00"))
+        self.assertEqual(self.reminders(), ["⏰ Day 296 chưa có bài."])
+        self.assertEqual(self.tg.sent("sendMessage")[-1]["chat_id"], CHAT)
+        self.reminder.tick(at("2026-11-19 10:01"))
+        self.reminder.tick(at("2026-11-19 12:30"))
+        self.assertEqual(len(self.reminders()), 1)
+        # The next evening, Day 297 has a song by then: nothing is said.
+        self.song("Tomorrow's", "Alex Example", day=296)
+        self.song("Day after", "Alex Example", day=297)
+        self.reminder.tick(at("2026-11-20 10:00"))
+        self.assertEqual(len(self.reminders()), 1)
+        self.assertEqual(self.store.meta("remind_day"), "297")
+
+    def test_a_server_that_was_off_at_the_hour_says_it_when_back_the_same_day(self):
+        self.say("/remind 21")
+        self.reminder.tick(at("2026-11-19 12:00"))  # 11pm
+        self.assertEqual(self.reminders(), ["⏰ Day 296 chưa có bài."])
+
+    def test_an_hour_already_past_today_starts_tomorrow(self):
+        with mock.patch.object(self.bot, "now", return_value=at("2026-11-19 11:30")):  # 10:30pm
+            self.say("/remind 21")
+        self.reminder.tick(at("2026-11-19 11:31"))
+        self.assertEqual(self.reminders(), [])
+        self.reminder.tick(at("2026-11-20 10:00"))
+        self.assertEqual(self.reminders(), ["⏰ Day 297 chưa có bài."])
+
+    def test_the_hour_is_picked_with_buttons_and_turned_off(self):
+        self.say("/remind")
+        self.assertIn("remind_21", self.tg.last_buttons())
+        self.assertIn("remind_off", self.tg.last_buttons())
+        self.assertEqual(len(self.tg.last_buttons()), 25)
+        self.tap("remind_7")
+        self.assertEqual(self.store.meta("remind_hour"), "7")
+        self.assertIn("07:00", self.tg.last_text())
+        self.tap("remind_off")
+        self.assertEqual(self.store.meta("remind_hour"), "")
+        self.reminder.tick(at("2026-11-19 22:00"))
+        self.assertEqual(self.reminders(), [])
+        self.say("/remind 25")
+        self.assertEqual(self.store.meta("remind_hour"), "")
+        self.say("/remind off")
+        self.assertEqual(self.store.meta("remind_hour"), "")
+
+    def test_telegram_out_of_reach_is_tried_again(self):
+        self.say("/remind 21")
+        self.tg.answers["sendMessage"] = None
+        self.assertEqual(self.reminder.tick(at("2026-11-19 10:00")), 300)
+        del self.tg.answers["sendMessage"]
+        self.reminder.tick(at("2026-11-19 10:05"))
+        self.assertEqual(self.reminders(), ["⏰ Day 296 chưa có bài."] * 2)  # the one that failed, then the one that went
+        self.reminder.tick(at("2026-11-19 10:06"))
+        self.assertEqual(len(self.reminders()), 2)
+
+    def test_with_no_chat_it_reminds_no_one(self):
+        bot = x.Bot(self.store, self.tg, "")
+        self.store.set_meta("remind_hour", 21)
+        self.assertEqual(x.Reminder(self.store, bot, SYDNEY).tick(at("2026-11-19 10:00")), 3600)
+        self.assertEqual(self.reminders(), [])
+
+
 class Guarding(Base):
     def test_another_chat_is_ignored(self):
         self.say("Sneaky\nSomeone\nvpop", chat="999")
