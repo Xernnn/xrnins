@@ -108,6 +108,14 @@ export function videoOf(link) {
   return m ? m[1] : null;
 }
 
+// The video a YouTube or YouTube Music link in [text] names: '' for a YouTube link that names none (a
+// channel, a playlist), null for no YouTube link at all. A bare id isn't a link: a title can be 11 letters.
+const YT_LINK = /(?:https?:\/\/)?(?:[A-Za-z0-9-]+\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:\/\S*)?/i;
+export function linkedVideo(text) {
+  const m = String(text || '').match(YT_LINK);
+  return m ? videoOf(m[0]) || '' : null;
+}
+
 export const watchLink = (video) => `https://www.youtube.com/watch?v=${video}`;
 
 // The mark beside a song for its video: in the playlist, found and on its way, left out, unavailable or

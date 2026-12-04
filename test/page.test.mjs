@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   botLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
-  tubeMark, videoOf,
+  linkedVideo, tubeMark, videoOf,
 } from '../web/model.js';
 
 const GENRES = ['VPOP', 'USUK', 'JPOP', 'MISC', 'KPOP', 'GAME', 'INST', 'VOCALOID'];
@@ -199,4 +199,13 @@ test('the playlist count and the banner', () => {
   assert.equal(tubeLabel(undefined), null);
   assert.equal(tubeLabel({ state: 'signin', error: 'x' }), 'YouTube: signed out (run youtube-login)');
   assert.equal(tubeLabel({ state: 'error', error: 'HTTP 500' }), 'YouTube error: HTTP 500');
+});
+
+test('a YouTube link pasted as a title names its video, and a title of 11 letters is no link', () => {
+  for (const text of ['https://youtu.be/madeup00001?si=x', 'https://music.youtube.com/watch?v=madeup00001&si=1',
+    'look: youtube.com/watch?v=madeup00001', 'https://m.youtube.com/shorts/madeup00001']) {
+    assert.equal(linkedVideo(text), 'madeup00001', text);
+  }
+  for (const text of ['https://www.youtube.com/@madeup', 'https://www.youtube.com/playlist?list=PLmadeup0000001']) assert.equal(linkedVideo(text), '', text);
+  for (const text of ['Butterflies', 'madeup00001', 'https://example.com/watch?v=madeup00001', '']) assert.equal(linkedVideo(text), null, text);
 });

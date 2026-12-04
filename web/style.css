@@ -395,7 +395,8 @@ button.link {
 .rowform .pair > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .rowform .pair .f-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; color: var(--muted); }
 .rowform .go { display: flex; gap: 4px; }
-.songs .rowform .go { justify-content: center; }
+.songs .rowform .go { justify-content: center; align-items: center; }
+.rowform .go .yt { color: var(--focus); text-decoration: none; padding: 0 4px; }
 .holds .rowform .go { padding-left: 8px; }
 .rowform .actions {
   grid-column: 1 / -1;
