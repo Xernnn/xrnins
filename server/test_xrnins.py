@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -385,6 +386,167 @@ class Stats(Base):
         self.assertIn("1. Ca Sĩ Mẫu\n    ████████ 8 bài", self.tg.last_text())
         self.tap("statg_JPOP")
         self.assertIn("Artist Leaderboard — JPOP", self.tg.last_text())
+
+
+class FakeOEmbed:
+    """YouTube's oEmbed as VideoReader asks it: {video: (status, answer)}, 200 with the video's name and
+    channel by default, and every video asked about written down."""
+
+    def __init__(self, **answers):
+        self.answers = answers  # video -> (status, doc)
+        self.names = {}  # video -> (name, channel)
+        self.asked = []
+
+    def __call__(self, method, url, form=None, body=None, headers=None, timeout=30):
+        assert method == "GET" and url.startswith(x.YT_OEMBED + "?"), url
+        video = x.video_id(urllib.parse.parse_qs(url.partition("?")[2])["url"][0])
+        self.asked.append(video)
+        if video in self.answers:
+            return self.answers[video]
+        if video in self.names:
+            return 200, {"title": self.names[video][0], "author_name": self.names[video][1], "type": "video"}
+        return 400, {}
+
+
+class AddingFromALink(Base):
+    """A YouTube or YouTube Music link pasted to the bot: the song's title and artist read from its
+    video, which is the song's from the start."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.store.db.close)
+        self.oembed = FakeOEmbed()
+        self.oembed.names = {"madeup00001": ("Mai Linh - Paper Lanterns (Official MV)", "Mai Linh Official"),
+                             "madeup00002": ("Low Tide", "The Gulls - Topic")}
+        self.bot.videos = x.VideoReader(http=self.oembed)
+
+    def tube(self, song):
+        return self.store.youtube_row(song["id"])
+
+    def test_a_link_offers_the_title_and_artist_asks_the_genre_and_keeps_the_video(self):
+        self.say("https://youtu.be/madeup00001?si=madeup")
+        said = self.tg.last_text()
+        self.assertIn("🎵 <b>Paper Lanterns</b>\n👤 Mai Linh\n▶ Mai Linh - Paper Lanterns (Official MV)", said)
+        self.assertIn("add_VPOP", self.tg.last_buttons())
+        self.assertEqual(self.titles(), [])
+        self.tap("add_VPOP")
+        song = self.store.songs()[0]
+        self.assertEqual((song["title"], song["artists"], song["genre"], song["day"]), ("Paper Lanterns", "Mai Linh", "VPOP", 1))
+        row = self.tube(song)
+        self.assertEqual((row["video"], row["manual"], row["name"], row["channel"], row["query"]),
+                         ("madeup00001", 1, "Mai Linh - Paper Lanterns (Official MV)", "Mai Linh Official", ""))
+        self.assertIn("✅ Đã thêm bài mới", self.tg.last_text())
+        self.assertIn("▶ Mai Linh - Paper Lanterns (Official MV)", self.tg.last_text())
+
+    def test_a_youtube_music_link_with_lines_after_it_adds_at_once(self):
+        self.say("https://music.youtube.com/watch?v=madeup00002&si=x\nLow Tide (Live)\nThe Gulls\nusuk")
+        song = self.store.songs()[0]
+        self.assertEqual((song["title"], song["artists"], song["genre"]), ("Low Tide (Live)", "The Gulls", "USUK"))
+        self.assertEqual(self.tube(song)["video"], "madeup00002")
+        self.say("/add https://youtu.be/madeup00001")
+        self.assertIn("<b>Paper Lanterns</b>", self.tg.last_text())
+
+    def test_lines_typed_while_the_genre_is_asked_put_the_guess_right_and_keep_the_video(self):
+        self.say("https://www.youtube.com/watch?v=madeup00001")
+        self.say("Paper Lanterns (Acoustic)\nMai Linh, Sam Sample")
+        self.assertIn("<b>Paper Lanterns (Acoustic)</b>\n👤 Mai Linh, Sam Sample\n▶", self.tg.last_text())
+        self.tap("add_VPOP")
+        song = self.store.songs()[0]
+        self.assertEqual((song["title"], song["artists"]), ("Paper Lanterns (Acoustic)", "Mai Linh, Sam Sample"))
+        self.assertEqual(self.tube(song)["video"], "madeup00001")
+        # Without a link first, the same lines are a new song, as they always were.
+        self.say("Another One\nAlex Example")
+        self.tap("add_VPOP")
+        self.assertIsNone(self.tube(self.store.songs()[-1]))
+
+    def test_a_link_to_no_video_adds_nothing(self):
+        self.say("https://www.youtube.com/@madeupchannel")
+        self.assertEqual(self.tg.last_text(), "⚠️ Link này không có video.")
+        self.say("https://youtu.be/madeup09999")
+        self.assertEqual(self.tg.last_text(), "⚠️ Không tìm thấy video này trên YouTube.")
+        self.say("Alex Example")  # no question is waiting: a new song, as ever
+        self.assertIn("Nhập Artist(s) cho:\n🎵 <b>Alex Example</b>", self.tg.last_text())
+        self.assertEqual(self.titles(), [])
+
+    def test_youtube_out_of_reach_asks_for_the_title_and_keeps_the_video(self):
+        self.oembed.answers["madeup00003"] = (0, {"error": {"message": "TimeoutError"}})
+        self.say("https://youtu.be/madeup00003")
+        self.assertEqual(self.tg.last_text(), "Nhập Tên bài ⏎ Artist(s) cho:\n▶ madeup00003")
+        self.say("Glass Garden\nAoi Sora\njpop")
+        song = self.store.songs()[0]
+        self.assertEqual((song["title"], song["artists"], song["genre"]), ("Glass Garden", "Aoi Sora", "JPOP"))
+        row = self.tube(song)
+        self.assertEqual((row["video"], row["manual"], row["name"]), ("madeup00003", 1, ""))  # the playlist reads its name
+
+    def test_a_video_already_a_songs_is_asked_about_first(self):
+        first = self.song("Paper Lanterns", "Mai Linh", day=4)
+        self.store.set_youtube(first["id"], video="madeup00001", manual=1)
+        self.say("https://youtu.be/madeup00001\nPaper Lanterns (Remix)\nMai Linh\nvpop")
+        self.assertIn("⚠️ Bài này có vẻ đã tồn tại", self.tg.last_text())
+        self.assertIn("📅 Day 4", self.tg.last_text())
+        self.tap("force_add")
+        added = self.store.songs()[-1]
+        self.assertEqual((added["title"], self.tube(added)["video"]), ("Paper Lanterns (Remix)", "madeup00001"))
+
+    def test_a_title_of_eleven_letters_isnt_taken_for_a_video(self):
+        self.say("Butterflies\nAlex Example\nvpop")
+        self.assertEqual(self.titles(), ["Butterflies"])
+        self.assertEqual(self.oembed.asked, [])
+
+
+class ReadingAVideo(unittest.TestCase):
+    def test_a_videos_name_and_channel_give_the_title_and_artists(self):
+        for name, channel, want in [
+            ("Mai Linh - Paper Lanterns (Official MV)", "Mai Linh Official", ("Paper Lanterns", "Mai Linh")),
+            ("Paper Lanterns", "Mai Linh - Topic", ("Paper Lanterns", "Mai Linh")),  # YouTube Music
+            ("AOI SORA「Glass Garden」Official Music Video", "AOI SORA", ("Glass Garden", "AOI SORA")),
+            ("PAPER LANTERNS | MAI LINH | OFFICIAL MUSIC VIDEO", "Mai Linh", ("PAPER LANTERNS", "MAI LINH")),
+            ("MAI LINH | PAPER LANTERNS | OFFICIAL MV", "Mai Linh", ("PAPER LANTERNS", "MAI LINH")),
+            ("The Gulls – Low Tide [Lyric Video]", "TheGullsVEVO", ("Low Tide", "The Gulls")),
+            ('"Low Tide" Official Audio', "The Gulls", ("Low Tide", "The Gulls")),
+            ('Mai Linh "Paper Lanterns" M/V', "Someone Else", ("Paper Lanterns", "Mai Linh")),
+            ("Bitwise - Tin Robot (4K Remaster)", "Bitwise", ("Tin Robot", "Bitwise")),
+            ("Low Tide (feat. Sam Sample) (Remix)", "The Gulls", ("Low Tide (feat. Sam Sample) (Remix)", "The Gulls")),
+            ("Video Games", "Alex Example", ("Video Games", "Alex Example")),
+        ]:
+            self.assertEqual(x.song_from_video(name, channel), want, name)
+
+    def test_a_youtube_link_is_a_link_not_eleven_letters(self):
+        for text in ("https://youtu.be/madeup00001?si=x", "https://music.youtube.com/watch?v=madeup00001&si=1",
+                     "look: youtube.com/watch?v=madeup00001", "https://m.youtube.com/shorts/madeup00001"):
+            self.assertEqual(x.youtube_link(text), "madeup00001", text)
+        for text in ("https://www.youtube.com/@madeup", "https://www.youtube.com/playlist?list=PLmadeup0000001"):
+            self.assertEqual(x.youtube_link(text), "", text)
+        for text in ("Butterflies", "madeup00001", "https://example.com/watch?v=madeup00001"):
+            self.assertIsNone(x.youtube_link(text), text)
+
+    def test_oembed_first_then_the_data_api_within_the_days_units(self):
+        folder = tempfile.mkdtemp(prefix="xrnins-read-")
+        self.addCleanup(shutil.rmtree, folder)
+        store = x.Store(folder)
+        self.addCleanup(store.db.close)
+        yt = FakeYouTube()
+        yt.videos["madeup00005"] = ("Alex Example - Private Song", "Alex Example")
+        keeper = x.Playlist(store, yt, PLAYLIST, zone=datetime.timezone.utc)
+        oembed = FakeOEmbed(madeup00005=(401, {}), madeup00006=(401, {}))
+        oembed.names["madeup00004"] = ("Alex Example - Public Song", "Alex Example")
+        reader = x.VideoReader(keeper, http=oembed)
+        # oEmbed knows it: no sign-in, and none of the day's units.
+        self.assertEqual(reader.read("madeup00004")["title"], "Public Song")
+        self.assertEqual((keeper.used(), yt.calls), (0, []))
+        # oEmbed won't show it (private, or not to be embedded): the Data API, 1 unit.
+        self.assertEqual(reader.read("madeup00005")["title"], "Private Song")
+        self.assertEqual((keeper.used(), yt.count("GET", "videos")), (1, 1))
+        # Neither has it.
+        self.assertIsNone(reader.read("madeup00006"))
+        self.assertIsNone(reader.read("madeup00007"))
+        # The day's units spent: what oEmbed says is all there is.
+        keeper.budget = keeper.used()
+        with mock.patch.object(x, "log"):
+            self.assertEqual(reader.read("madeup00006"), {"video": "madeup00006", "name": "", "channel": "", "title": "", "artists": ""})
+        # A video read is known for the song added next; one not read is just its id.
+        self.assertEqual(reader.known("madeup00004"), {"video": "madeup00004", "name": "Alex Example - Public Song", "channel": "Alex Example"})
+        self.assertEqual(reader.known("madeup00008"), {"video": "madeup00008"})
 
 
 class Reminding(Base):
@@ -1520,6 +1682,17 @@ class PlaylistBase(unittest.TestCase):
 
 
 class PlaylistKeeping(PlaylistBase):
+    def test_a_song_added_from_a_link_goes_in_with_its_video_and_no_search(self):
+        self.song(1)
+        self.keeper.once()
+        song = self.store.add_song("From A Link", "Alex Example", "VPOP", video={"video": vid(9), "name": "Alex Example - From A Link",
+                                                                                 "channel": "Alex Example"})
+        self.found(song, vid(10))
+        self.keeper.once()
+        self.assertEqual(self.yt.order(), [vid(1), vid(9)])
+        self.assertEqual((self.yt.count("GET", "search"), self.yt.count("GET", "videos")), (1, 0))  # Song 1's search only
+        self.assertTrue(self.row(song)["item"])
+
     def test_every_song_goes_in_in_day_order(self):
         for day in (3, 1, 2):
             self.song(day)
@@ -2309,6 +2482,29 @@ class Page(unittest.TestCase):
         closed, log = self.idle_after(ask=False)
         self.assertTrue(closed)
         self.assertIn("Request timed out", log)
+
+    def test_a_link_reads_its_video_and_the_song_added_keeps_it(self):
+        oembed = FakeOEmbed()
+        oembed.names["madeup00001"] = ("Mai Linh - Paper Lanterns (Official MV)", "Mai Linh Official")
+        x.Handler.app["videos"] = x.VideoReader(http=oembed)
+        self.addCleanup(x.Handler.app.pop, "videos")
+        link = urllib.parse.quote("https://music.youtube.com/watch?v=madeup00001&si=x")
+        status, doc = self.call("GET", f"/xrnins/api/video?link={link}")
+        self.assertEqual((status, doc), (200, {"video": "madeup00001", "name": "Mai Linh - Paper Lanterns (Official MV)",
+                                               "channel": "Mai Linh Official", "title": "Paper Lanterns", "artists": "Mai Linh"}))
+        self.assertEqual(self.call("GET", "/api/video?link=madeup09999")[0], 404)
+        self.assertEqual(self.call("GET", "/api/video?link=https%3A%2F%2Fexample.com%2F")[0], 400)
+        self.assertEqual(self.call("GET", "/api/video")[0], 400)
+        self.assertEqual(self.call("GET", "/api/video?link=madeup00001", user="guest")[0], 403)
+        status, song = self.call("POST", "/api/songs", {"title": "Paper Lanterns", "artists": "Mai Linh", "genre": "VPOP",
+                                                        "video": "https://youtu.be/madeup00001"})
+        self.assertEqual(status, 201)
+        row = self.store.youtube_row(song["id"])
+        self.assertEqual((row["video"], row["manual"], row["name"]), ("madeup00001", 1, "Mai Linh - Paper Lanterns (Official MV)"))
+        status, song = self.call("POST", "/api/songs", {"title": "Low Tide", "artists": "The Gulls", "genre": "USUK", "video": "madeup00002"})
+        self.assertEqual((self.store.youtube_row(song["id"])["video"], self.store.youtube_row(song["id"])["name"]), ("madeup00002", ""))
+        for bad in ("https://example.com/", 5, "x" * 501):
+            self.assertEqual(self.call("POST", "/api/songs", {"title": "T", "artists": "A", "genre": "VPOP", "video": bad})[0], 400, bad)
 
     def test_a_hold_becomes_a_song_in_one_go(self):
         status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "", "note": "line one\nline two"})
