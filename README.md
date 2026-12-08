@@ -273,7 +273,7 @@ The API, for completeness (all JSON):
 ## On the server
 
 It runs on the home server as the runit service `xrnins`, on port 5239, published at
-`/xrnins` through Tailscale Funnel. Version 1.1.3: `VERSION` in `server/xrnins.py`, which
+`/xrnins` through Tailscale Funnel. Version 1.2.0: `VERSION` in `server/xrnins.py`, which
 `xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
 until 30 November 2026. Its files:
 
