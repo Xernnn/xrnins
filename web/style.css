@@ -395,7 +395,8 @@ button.link {
 .rowform .pair > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .rowform .pair .f-label { position: static; width: auto; height: auto; overflow: visible; clip-path: none; color: var(--muted); }
 .rowform .go { display: flex; gap: 4px; }
-.songs .rowform .go { justify-content: center; }
+.songs .rowform .go { justify-content: center; align-items: center; }
+.rowform .go .yt { color: var(--focus); text-decoration: none; padding: 0 4px; }
 .holds .rowform .go { padding-left: 8px; }
 .rowform .actions {
   grid-column: 1 / -1;
@@ -417,7 +418,7 @@ button.link {
   .top .logo { width: 20px; height: 20px; }
   .top h1 { font-size: 16px; }
   /* Find takes the room the counts had: each tab says its own count above its rows. */
-  .top #counts, .top .spacer { display: none; }
+  .top #counts, .top #covers, .top .spacer { display: none; }
   .find-all { flex: 1 1 auto; min-width: 0; }
   .frozen { padding: 8px 10px; }
   .sheet-title { font-size: 18px; margin-bottom: 6px; }
@@ -445,9 +446,14 @@ button.link {
   .songs col.c-genre { width: 86px; }
   .sheet td.genre { white-space: nowrap; overflow-wrap: normal; }
   /* The Fix buttons and the Note column fold away: a row opens with a tap, and the note shows
-     under its title. The Note column stays, empty, so the cells after it keep their places. */
-  .songs col.c-act, .songs.has-yt col.c-act, .holds col.c-note { width: 0; }
+     under its title. The Note column stays, empty, so the cells after it keep their places. A
+     song's video mark stays, in a narrow column of its own, to play it from the list. */
+  .songs col.c-act, .holds col.c-note { width: 0; }
+  .songs.has-yt col.c-act { width: 28px; }
   .songs .act { display: none; }
+  .songs.has-yt .act { display: table-cell; padding: 0; }
+  .songs.has-yt .act .link { display: none; }
+  .songs.has-yt .act .yt { width: 100%; line-height: var(--row); }
   .holds .note { padding: 0; border: none; visibility: hidden; white-space: nowrap; font-size: 0; }
   .holds .fix { display: none; }
   .holds col.c-act { width: 124px; }

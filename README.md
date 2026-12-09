@@ -33,6 +33,14 @@ the script's were.
   lines. With only a title it asks for the artist; without a genre it shows a button for each one
   (VPOP, USUK, JPOP, MISC, KPOP, GAME, INST, VOCALOID; "US-UK", "j pop", "voca" and the like are
   understood). The song takes the next day number. `/add` with the lines after it does the same.
+- **Adding from a link.** A YouTube or YouTube Music link (on its own, or after `/add`) reads the
+  video's name and channel, offers the title and artist made of them ("Artist - Title (Official
+  MV)", "Artist「Title」", a YouTube Music "Artist - Topic" channel) with the genre buttons and a ▶
+  line naming the video, and adds the song with that video as its own, so the playlist doesn't
+  search for one. Lines sent then put the title and artist right and keep the video; lines after
+  the link do the same at once. The video is read through YouTube's oEmbed, which takes none of
+  the day's units, or, for one oEmbed won't show, through the playlist's sign-in (1 unit). A video
+  that is already another song's is asked about first.
 - **What it checks first.** A song that looks like one already in Songs (by title and artist, with
   the script's fuzzy match) gets a warning with that song's day and genre, and "add anyway" or
   "cancel". An artist typed in another spelling of one already there ("Vstra" for "VSTRA") is
@@ -48,6 +56,10 @@ the script's were.
 - **Stats.** `/stats` gives the count, the newest day, and buttons for the Genre Leaderboard, the
   Artist Leaderboard (top 15), the artist leaderboard for one genre, and the OnHold list, eight a
   page, where each entry can be added as a song or deleted (after a confirmation).
+- **Reminder.** `/remind` picks an hour (or `/remind 21`, `/remind off`): from then on, at that hour
+  Sydney time, the bot says "⏰ Day 296 chưa có bài." once if no song has tomorrow's day number
+  yet, and nothing if one has. It's off until an hour is picked; one already past when it's picked
+  starts the next day.
 - **The rest.** `/cancel` drops what the bot was waiting for, and a question it asked lapses after
   an hour, so a new song is never taken as the answer to an old one. A mistyped command is
   answered as such rather than added as a song called "/serch". An error in the bot is sent to the
@@ -74,7 +86,8 @@ same columns, full width, with the top rows frozen while the rest scrolls:
   most songs first), and the Summary, Artist (top 12) and Genre counts beside them. Double-click a
   song to fix it in Songs.
 - **Songs:** Title, Artist(s), Day No and Genre, with a genre filter and Sort Day (newest first, or
-  oldest first as the sheet had them). The yellow row under the header adds a song; double-click a
+  oldest first as the sheet had them). The yellow row under the header adds a song (a YouTube link
+  pasted as its title fills in the title and artist, and ▶ beside Add is its video); double-click a
   row (double-tap on a phone) to fix or delete it, or press its Fix. Songs the Dashboard can't place
   (an unknown genre, no day) are still listed here so they can be fixed.
 - **OnHold:** Title, Artist(s) and Note, with a row to add to, and Add as a song, Fix and Delete.
@@ -93,8 +106,12 @@ save is refused with the song as it is now, and the form keeps what was typed. A
 title bar says when the bot isn't running, can't reach Telegram or isn't hearing its chat ("Bot
 off: no token in bot.json", "Bot off: the chat in bot.json isn't a chat id", "Bot: can't reach
 Telegram", "Bot: ignored another chat: a message came from chat 4242, but the "chat" in bot.json
-is 100", "Bot: two copies running" and so on); with the bot running there is none. The page
-follows the device's light or dark setting.
+is 100", "Bot: two copies running" and so on), and the same of the Daily Story Bot ("Covers bot
+off", "Covers bot: Telegram refused it", "Cover missing: Day 309", "Cover not sent: Day 309",
+"Covers end at Day 600 · 25 left"); with both bots running there is none. The title bar shows how
+far the covers go ("Covers to Day 600 · 292 left"). The page loads the songs again when it's shown
+again (the tab, or the hub window, gets focus), unless a row is open being fixed, so a song added
+through the bot shows. The page follows the device's light or dark setting.
 
 <table>
   <tr>
@@ -105,7 +122,7 @@ follows the device's light or dark setting.
 
 *On a phone (here in dark mode) the tables fit the screen: the rows wrap, the counts sit above the
 Dashboard's artists, the Note column folds under the title, and the rows to add to open from a
-button.*
+button. With a playlist, each song's ▶ stays in a narrow column of its own.*
 
 It's at `/xrnins` on the home server's public address, for the server's owner only, signed in
 with the sync password.
@@ -119,7 +136,8 @@ bot too, and keeps the covers on the server, in `~/xrnins/data/covers`. It doesn
 they're made elsewhere and copied up.
 
 - At **2am Sydney time**, daylight saving or not, it sends that day's cover to its chat with the
-  caption "Day 295's cover". `/sendnow` sends it at once, and `/start` says hello, as before. It
+  caption "Day 295's cover · Title — Artist ▶": the song of the same day (the covers and the songs
+  count days alike), and a link to its video when it has one. `/sendnow` sends it at once, and `/start` says hello, as before. It
   answers only its own chat.
 - It notes the day it last sent. A restart never sends a cover twice, and a server that was off at
   2am sends that day's cover once it's back (never an older one). The night the clocks go forward
@@ -244,8 +262,9 @@ The API, for completeness (all JSON):
 | `GET /health` | `ok`, no login (for monitoring) |
 | `POST /session`, `DELETE /session` | sign in with Basic auth and get the cookie; sign out |
 | `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day, and each song's video once a playlist is set up |
-| `GET /api/status` | whether each bot is reaching Telegram, the last cover sent, how many days of covers are left after it, and how the YouTube playlist is doing |
-| `POST /api/songs` | `{title, artists, genre, day?, fromHold?}`; the day defaults to the next |
+| `GET /api/status` | whether each bot is reaching Telegram, the last cover sent (`sent`), the one due by now (`due`) and the last there is (`last`), and how the YouTube playlist is doing |
+| `GET /api/video?link=<link>` | a YouTube link's video: `{video, name, channel, title, artists}`, the title and artists read from its name and channel; 404 when YouTube has no such video |
+| `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
 | `POST /api/youtube/<id>` | `{video: "<link>"}` sets a song's video by hand, `{video: ""}` searches again, `{skip: true}` leaves it out |
 | `POST /api/holds` | `{title, artists?, note?}` |
@@ -254,7 +273,7 @@ The API, for completeness (all JSON):
 ## On the server
 
 It runs on the home server as the runit service `xrnins`, on port 5239, published at
-`/xrnins` through Tailscale Funnel. Version 1.1.3: `VERSION` in `server/xrnins.py`, which
+`/xrnins` through Tailscale Funnel. Version 1.2.0: `VERSION` in `server/xrnins.py`, which
 `xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
 until 30 November 2026. Its files:
 
@@ -395,12 +414,13 @@ cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (168 tests) drive both bots against a fake Telegram, keep a playlist against a fake
-YouTube (searches, inserts, moves, removals, the day's quota, sign-in), import a made-up sheet, add
+The first (190 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (17) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (21) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
-the bot's banner, and each song's video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
+the bots' banner and the covers' runway, a pasted link, when the page loads again, and each song's
+video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
 cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 

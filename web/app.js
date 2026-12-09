@@ -2,7 +2,8 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, dashboard, failLabel, holdList, playlistCount, secondClick, songList, tubeChange, tubeLabel, tubeMark, watchLink,
+  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedVideo, playlistCount, secondClick, shouldRefresh, songList,
+  tubeChange, tubeLabel, tubeMark, watchLink,
 } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -132,6 +133,15 @@ function showFailure(err) {
 
 $('#retry').addEventListener('click', () => load());
 
+// Shown again (the tab, or the hub window it lives in, gets focus): the songs the bot added since.
+function refresh() {
+  if (shouldRefresh({ hidden: document.hidden, shown: !$('#app').hidden, editing: open !== null, loading, last: loadedAt, now: performance.now() })) {
+    load({ quiet: true });
+  }
+}
+document.addEventListener('visibilitychange', refresh);
+window.addEventListener('focus', refresh);
+
 $('#signin').addEventListener('submit', async (e) => {
   e.preventDefault();
   const form = e.currentTarget;
@@ -156,12 +166,21 @@ $('#signout').addEventListener('click', async () => {
 
 // ---- loading -----------------------------------------------------------------------------------
 
-async function load() {
+let loading = false;
+let loadedAt = -Infinity;
+
+// [quiet]: a reload on its own (the page shown again), which leaves the songs on show if the server
+// can't be reached for a moment; a missing sign-in still asks for one.
+async function load({ quiet = false } = {}) {
+  loading = true;
   try {
     data = await api('api/data');
   } catch (err) {
-    if (!(err instanceof Stop)) showFailure(err);
+    if (!(err instanceof Stop) && !quiet) showFailure(err);
     return;
+  } finally {
+    loading = false;
+    loadedAt = performance.now();
   }
   $('#signin').hidden = true;
   $('#failed').hidden = true;
@@ -188,9 +207,12 @@ async function load() {
 
 function showBot(status) {
   const banner = $('#bot');
-  const words = [botLabel(status), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
+  const words = [botLabel(status), coverLabel(status.covers), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
   banner.hidden = !words;
   if (words) banner.textContent = words;
+  const figure = coverFigure(status.covers);
+  $('#covers').hidden = !figure;
+  $('#covers').textContent = figure || '';
 }
 
 function render() {
@@ -373,13 +395,62 @@ $('#song-sort').addEventListener('change', () => {
 });
 try { const sort = localStorage.getItem('xrnins.songSort'); if (sort === 'old' || sort === 'new') $('#song-sort').value = sort; } catch { /* private window */ }
 
+// A YouTube or YouTube Music link pasted as a new song's title: its title and artists are read from
+// the video, which is the song's from the start (▶ beside Add). Emptying the title lets the video go.
+let addVideo = null; // { video, name } of the song being added
+function setAddVideo(video) {
+  addVideo = video;
+  const mark = $('#add-video');
+  mark.hidden = !video;
+  if (!video) return;
+  mark.href = watchLink(video.video);
+  mark.title = video.name || video.video;
+  mark.setAttribute('aria-label', `YouTube: ${mark.title}`);
+}
+
+$('#add-song [name=title]').addEventListener('input', async (e) => {
+  const input = e.currentTarget;
+  const f = input.form;
+  const typed = input.value;
+  const video = linkedVideo(typed);
+  input.setCustomValidity('');
+  if (video === null) {
+    if (!typed.trim()) setAddVideo(null);
+    return;
+  }
+  if (!video) {
+    input.setCustomValidity('No video');
+    input.reportValidity();
+    return;
+  }
+  let read = null;
+  try {
+    read = await api(`api/video?link=${encodeURIComponent(typed.trim())}`);
+  } catch (err) {
+    if (err instanceof Stop || input.value !== typed) return;
+    if (err.status === 400 || err.status === 404) {
+      input.setCustomValidity('Video unavailable');
+      input.reportValidity();
+      return;
+    }
+  }
+  if (input.value !== typed) return; // typed on while YouTube was asked
+  // Not read (YouTube out of reach): the video stays, and the title is typed.
+  input.value = read ? read.title : '';
+  if (read && read.artists) f.artists.value = read.artists;
+  setAddVideo(read || { video });
+  (input.value && f.artists.value ? f.genre : input).focus();
+});
+
 $('#add-song').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.currentTarget;
   const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value };
   if (f.day.value !== '') body.day = Number(f.day.value);
+  if (addVideo) body.video = addVideo.video;
   if (await send('api/songs', { method: 'POST', body })) {
     f.title.value = f.artists.value = f.day.value = '';
+    setAddVideo(null);
     f.title.focus();
   }
 });
