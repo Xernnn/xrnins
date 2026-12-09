@@ -68,6 +68,16 @@ export function secondClick(last, key, now) {
   return Boolean(last) && last.key === key && now - last.at < DOUBLE_MS;
 }
 
+// The page reloads its songs when it's shown again (the tab or the hub window gets focus), so a song
+// added through the bot shows without a reload: unless a row is open being fixed, which a reload would
+// close with what was typed in it, or a load is under way or was moments ago (focus and visibility
+// often come together).
+export const REFRESH_GAP_MS = 2000;
+
+export function shouldRefresh({ hidden, shown, editing, loading, last, now }) {
+  return !hidden && shown && !editing && !loading && now - last >= REFRESH_GAP_MS;
+}
+
 // A short label for a request that failed with HTTP [status], or with none when the server
 // couldn't be reached at all: the page shows it in place of the songs, which it can't show.
 export function failLabel(status) {
@@ -98,6 +108,56 @@ export function botLabel(status) {
   return BOT_SAYS_WHY.includes(status.state) && status.error ? `${words}: ${status.error}` : words;
 }
 
+// What the banner says about the Daily Story Bot, from /api/status's covers, or null when it's sending
+// them on time: off, refused, a cover missing or not sent, or the covers running out.
+const COVER_BOT_WORDS = {
+  off: 'Covers bot off',
+  webhook: 'Covers bot: messages still go to the Apps Script (run webhook-off --covers)',
+  nochat: 'Covers bot off: no chat in bot.json',
+  badchat: "Covers bot off: the chat in bot.json isn't a chat id",
+  otherchat: 'Covers bot: ignored another chat',
+  twice: 'Covers bot: two copies running',
+  unreachable: "Covers bot: can't reach Telegram",
+  refused: 'Covers bot: Telegram refused it',
+  error: 'Covers bot error',
+};
+const COVER_SEND_WORDS = {
+  nochat: COVER_BOT_WORDS.nochat,
+  badchat: COVER_BOT_WORDS.badchat,
+  nozone: 'Covers off: no time zone data (pip install tzdata)',
+  missing: (send) => `Cover missing: Day ${send.sent}`,
+  refused: (send) => (send.error ? `Cover refused: ${send.error}` : 'Cover refused'),
+  unreachable: "Cover: can't reach Telegram",
+  error: (send) => (send.error ? `Cover error: ${send.error}` : 'Cover error'),
+  low: (send) => `Covers end at Day ${send.last} · ${coversLeft(send)} left`,
+};
+
+const coversLeft = (send) => Math.max(0, send.last - send.due);
+
+export function coverLabel(covers) {
+  if (!covers) return null;
+  const bot = covers.bot || {};
+  const send = covers.send || {};
+  const said = [];
+  const botWords = COVER_BOT_WORDS[bot.state];
+  if (botWords) said.push(['refused', 'error', 'otherchat'].includes(bot.state) && bot.error ? `${botWords}: ${bot.error}` : botWords);
+  if (bot.state !== 'off') {
+    const sendWords = COVER_SEND_WORDS[send.state];
+    if (sendWords) said.push(typeof sendWords === 'function' ? sendWords(send) : sendWords);
+    // Behind: the day due by now has had no try that settled it (a send that failed says so above).
+    else if (Number.isFinite(send.due) && send.sent > 0 && send.sent < send.due) said.push(`Cover not sent: Day ${send.due}`);
+  }
+  const words = [...new Set(said)];
+  return words.length ? words.join(' · ') : null;
+}
+
+// "Covers to Day 600 · 292 left": how far the covers go from the one due now. Null when it isn't known.
+export function coverFigure(covers) {
+  const send = (covers && covers.send) || {};
+  if (!Number.isFinite(send.last) || !Number.isFinite(send.due)) return null;
+  return `Covers to Day ${send.last} · ${coversLeft(send)} left`;
+}
+
 // ---- the YouTube playlist ----
 
 // The video a YouTube link names (youtu.be, watch?v=, Shorts, YouTube Music), or null: as the server reads it.
@@ -106,6 +166,14 @@ export function videoOf(link) {
   if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
   const m = text.match(/(?:[?&]v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
   return m ? m[1] : null;
+}
+
+// The video a YouTube or YouTube Music link in [text] names: '' for a YouTube link that names none (a
+// channel, a playlist), null for no YouTube link at all. A bare id isn't a link: a title can be 11 letters.
+const YT_LINK = /(?:https?:\/\/)?(?:[A-Za-z0-9-]+\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:\/\S*)?/i;
+export function linkedVideo(text) {
+  const m = String(text || '').match(YT_LINK);
+  return m ? videoOf(m[0]) || '' : null;
 }
 
 export const watchLink = (video) => `https://www.youtube.com/watch?v=${video}`;
