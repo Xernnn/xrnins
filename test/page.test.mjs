@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
-  linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
+  linkedSong, linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
 } from '../web/model.js';
 
 const GENRES = ['VPOP', 'USUK', 'JPOP', 'MISC', 'KPOP', 'GAME', 'INST', 'VOCALOID'];
@@ -242,4 +242,13 @@ test('the page reloads when shown again, unless a row is open, a load is under w
   assert.equal(shouldRefresh({ ...at, loading: true }), false);
   assert.equal(shouldRefresh({ ...at, last: at.now - REFRESH_GAP_MS + 1 }), false, 'focus and visibility together load once');
   assert.equal(shouldRefresh({ ...at, last: -Infinity }), true);
+});
+
+test("a link names a song by its id, and one that isn't here or doesn't fit names none", () => {
+  const songs = [{ ...song('Paper Lanterns', 'Mai Linh', 3, 'VPOP'), id: 7 }, { ...song('Low Tide', 'The Gulls', 4, 'USUK'), id: 71 }];
+  assert.equal(linkedSong('#song/7', songs).title, 'Paper Lanterns');
+  assert.equal(linkedSong('#song/71', songs).title, 'Low Tide');
+  for (const hash of ['', '#', '#song/', '#song/8', '#song/07', '#song/7/delete', '#song/-7', '#song/7x', '#hold/7', '#song/undefined']) {
+    assert.equal(linkedSong(hash, songs), null, hash);
+  }
 });

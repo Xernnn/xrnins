@@ -223,3 +223,10 @@ export function tubeLabel(status) {
   if (!words) return null;
   return status.state === 'error' && status.error ? `${words}: ${status.error}` : words;
 }
+
+// The song an address names ("#song/12", as xrnhub's search opens one), or null for any other address
+// and for a song that isn't here.
+export function linkedSong(hash, songs) {
+  const id = /^#song\/([0-9]{1,19})$/.exec(hash)?.[1];
+  return (id && songs.find((s) => String(s.id) === id)) || null;
+}

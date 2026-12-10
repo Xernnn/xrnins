@@ -100,6 +100,8 @@ One click on a row only picks it out, so reading down a list doesn't open a form
 at the top right (or `/`, or Ctrl+F), narrows whichever tab is shown: the Dashboard's artists and
 its counts, Songs by title or artist, and OnHold by title, artist or note, whatever the accents.
 Escape puts a row being fixed back as it was.
+`#song/<id>` in the address, which xrnhub's search opens a song with, shows that song picked out in
+Songs, without opening it to be fixed.
 
 A change made on the page while the bot changed the same song (or another tab did) isn't lost: the
 save is refused with the song as it is now, and the form keeps what was typed. A banner under the
@@ -417,10 +419,10 @@ node --test test
 The first (190 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (21) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (22) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
-the bots' banner and the covers' runway, a pasted link, when the page loads again, and each song's
-video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
+the bots' banner and the covers' runway, a pasted link, when the page loads again, the song an address
+names, and each song's video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
 cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 
