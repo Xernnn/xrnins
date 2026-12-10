@@ -2,7 +2,7 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedVideo, playlistCount, secondClick, shouldRefresh, songList,
+  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedSong, linkedVideo, playlistCount, secondClick, shouldRefresh, songList,
   tubeChange, tubeLabel, tubeMark, watchLink,
 } from './model.js';
 
@@ -13,6 +13,7 @@ const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 
 let data = null; // {genres, colors, nextDay, songs, holds, playlist, youtube}
 let open = null; // the record being edited: "song:<id>", "hold:<id>" or "promote:<id>"
+let linked = null; // the id of the song a link opened, picked out until another row is clicked
 let lastClick = null; // the row clicked last, { key, at }, so a second click on it opens it
 
 class Stop extends Error {}
@@ -78,6 +79,7 @@ function opens(key, then = () => edit(key)) {
       return;
     }
     lastClick = { key, at };
+    linked = null;
     for (const row of document.querySelectorAll('tr.picked')) row.classList.remove('picked');
     e.currentTarget.classList.add('picked');
   };
@@ -101,7 +103,23 @@ function closeEditor() {
   open = null;
   renderSongs();
   renderHolds();
+  followLink();
 }
+
+// #song/<id>, which xrnhub's search opens: that song picked out in Songs, not opened for fixing. A
+// row being fixed is left alone, and the link followed once it's closed. The address goes back to the
+// page's own after, so the same link works again and a reload doesn't jump.
+function followLink() {
+  if (!data || open || $('#app').hidden || !location.hash.startsWith('#song/')) return;
+  const song = linkedSong(location.hash, data.songs);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  linked = song ? song.id : null;
+  if (song) showSong(song.id);
+  renderSongs();
+  document.querySelector('#songs tr.picked')?.scrollIntoView({ block: 'center' });
+}
+// The songs are read again first: it may be one the bot added since.
+window.addEventListener('hashchange', () => { if (!open) load({ quiet: true }); });
 
 // Escape puts a row being fixed back as it was, wherever the focus is.
 document.addEventListener('keydown', (e) => {
@@ -202,6 +220,7 @@ async function load({ quiet = false } = {}) {
     playlist.textContent = playlistCount(data);
   }
   render();
+  followLink();
   api('api/status').then(showBot).catch(() => {});
 }
 
@@ -260,7 +279,8 @@ function mini(head, rows, kind = '') {
     })));
 }
 
-function openSong(id) {
+// The Songs tab, with Find and the genre cleared if they leave the song out.
+function showSong(id) {
   const shown = songList(data, songFilters()).some((s) => s.id === id);
   if (!shown) {
     $('#find').value = '';
@@ -268,6 +288,10 @@ function openSong(id) {
     render();
   }
   showTab('songs');
+}
+
+function openSong(id) {
+  showSong(id);
   edit(`song:${id}`);
   document.querySelector('#songs tr.editing')?.scrollIntoView({ block: 'center' });
 }
@@ -292,7 +316,7 @@ function renderSongs() {
 
 function songRow(s) {
   const key = `song:${s.id}`;
-  return el('tr', { class: 'rec', onclick: opens(key), onmousedown: keepWords },
+  return el('tr', { class: linked === s.id ? 'rec picked' : 'rec', onclick: opens(key), onmousedown: keepWords },
     el('td', { text: s.title }),
     el('td', { text: s.artists }),
     el('td', { class: 'num', text: String(s.day) }),
