@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -2292,6 +2293,21 @@ class Version(unittest.TestCase):
         self.assertEqual(out.getvalue().strip(), f"xrnins {x.VERSION}")
 
 
+class Listening(unittest.TestCase):
+    def test_requests_that_come_together_all_wait_their_turn(self):
+        """As many as come at once are let in, also while the server is busy with another."""
+        httpd = x.Server(("127.0.0.1", 0), x.Handler)  # listening, and not answering yet
+        callers = []
+        try:
+            for _ in range(60):
+                callers.append(socket.create_connection(httpd.server_address, timeout=0.5))
+        finally:
+            for c in callers:
+                c.close()
+            httpd.server_close()
+        self.assertEqual(60, len(callers))
+
+
 class Page(unittest.TestCase):
     """The page's API, through the real server."""
 
@@ -2310,7 +2326,7 @@ class Page(unittest.TestCase):
         cls.store = x.Store(os.path.join(cls.folder, "data"))
         x.Handler.app = {"store": cls.store, "login": x.Login(users), "poller": None, "web": web}
         x.FAIL_DELAY_S = 0
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), x.Handler)
+        cls.srv = x.Server(("127.0.0.1", 0), x.Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
