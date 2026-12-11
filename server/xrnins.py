@@ -3519,6 +3519,13 @@ def start_covers(store, conf, data, song_token):
     return covers, poller
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # Five, the default, is fewer than the files a page asks for together: the rest waited a second
+    # for their next try, or were cut off.
+    request_queue_size = 128
+
+
 def serve(args):
     store = Store(os.path.expanduser(args.data))
     conf = read_config(args.config)
@@ -3538,8 +3545,7 @@ def serve(args):
                    "covers": start_covers(store, conf, os.path.expanduser(args.data), token),
                    "youtube": keeper, "videos": videos, "web": os.path.expanduser(args.web),
                    "coversFolder": os.path.join(os.path.expanduser(args.data), "covers")}
-    srv = ThreadingHTTPServer((args.host, args.port), Handler)
-    srv.daemon_threads = True
+    srv = Server((args.host, args.port), Handler)
     log(f"xrnins on http://{args.host}:{args.port}, data in {store.path}")
     srv.serve_forever()
 
