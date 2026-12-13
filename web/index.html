@@ -99,21 +99,28 @@
       </section>
 
       <section id="tab-holds" class="tab" role="tabpanel" aria-labelledby="tab-btn-holds" hidden>
-        <div class="frozen slim"><p class="count muted"><span id="hold-count"></span></p></div>
+        <div class="frozen">
+          <div class="cells">
+            <label class="cell pick"><span class="cell-head">Genre Filter</span><select id="hold-genre"></select></label>
+            <p class="count muted"><span id="hold-count"></span></p>
+          </div>
+        </div>
         <div class="scroll">
           <table class="sheet holds">
-            <colgroup><col><col><col class="c-note"><col class="c-act"></colgroup>
+            <colgroup><col class="c-grip"><col><col><col class="c-genre"><col class="c-note"><col class="c-act"></colgroup>
             <thead><tr class="head">
-              <th scope="col">Title</th><th scope="col">Artist(s)</th><th scope="col" class="note">Note</th><th scope="col" class="act"><span class="sr">Actions</span></th>
+              <th scope="col" class="grip"><span class="sr">Order</span></th><th scope="col">Title</th><th scope="col">Artist(s)</th><th scope="col" class="genre-h">Genre</th><th scope="col" class="note">Note</th><th scope="col" class="act"><span class="sr">Actions</span></th>
             </tr></thead>
             <tbody class="new">
-              <tr><td colspan="4">
+              <tr><td colspan="6">
                 <button type="button" class="opener" aria-controls="add-hold" aria-expanded="false">+ Put a song on hold</button>
                 <form id="add-hold" class="rowform" aria-label="Put a song on hold">
+                  <span class="lead" aria-hidden="true"></span>
                   <label><span class="f-label">Title</span><input name="title" placeholder="Title" required maxlength="200"></label>
-                  <label class="third"><span class="f-label">Artist(s)</span><input name="artists" placeholder="Artist(s)" maxlength="300"></label>
-                  <label class="third"><span class="f-label">Note</span><input name="note" placeholder="Note" maxlength="1000"></label>
-                  <span class="go third"><button class="primary small">Hold</button></span>
+                  <label class="half"><span class="f-label">Artist(s)</span><input name="artists" placeholder="Artist(s)" maxlength="300"></label>
+                  <label class="half"><span class="f-label">Genre</span><select name="genre"></select></label>
+                  <label class="half"><span class="f-label">Note</span><input name="note" placeholder="Note" maxlength="1000"></label>
+                  <span class="go half"><button class="primary small">Hold</button></span>
                 </form>
               </td></tr>
             </tbody>

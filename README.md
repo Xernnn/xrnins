@@ -55,7 +55,8 @@ the script's were.
   working for six hours.
 - **Stats.** `/stats` gives the count, the newest day, and buttons for the Genre Leaderboard, the
   Artist Leaderboard (top 15), the artist leaderboard for one genre, and the OnHold list, eight a
-  page, where each entry can be added as a song or deleted (after a confirmation).
+  page, in the order the page gives them, where each entry can be added as a song or deleted (after
+  a confirmation). An entry that already has its artist and genre is added at once.
 - **Reminder.** `/remind` picks an hour (or `/remind 21`, `/remind off`): from then on, at that hour
   Sydney time, the bot says "⏰ Day 296 chưa có bài." once if no song has tomorrow's day number
   yet, and nothing if one has. It's off until an hour is picked; one already past when it's picked
@@ -90,9 +91,14 @@ same columns, full width, with the top rows frozen while the rest scrolls:
   pasted as its title fills in the title and artist, and ▶ beside Add is its video); double-click a
   row (double-tap on a phone) to fix or delete it, or press its Fix. Songs the Dashboard can't place
   (an unknown genre, no day) are still listed here so they can be fixed.
-- **OnHold:** Title, Artist(s) and Note, with a row to add to, and Add as a song, Fix and Delete.
+- **OnHold:** Title, Artist(s), Genre (which can wait) and Note, with a genre filter (or "No
+  genre"), a row to add to, and Add as a song, Fix and Delete. Drag a row by its ⠿ grip to move it
+  (a finger works too), or focus the grip and press the up and down arrows; the bot's OnHold list
+  keeps the same order. Fix changes the hold where it stands. Add as a song opens a different form
+  in green: the song it will be, in its genre's colour, with its day (the next one unless typed) and,
+  once there's a playlist, its YouTube link; its button says the day it goes in as.
 
-![The OnHold tab: five held songs with their notes, and Add as a song, Fix and Delete on each](docs/screenshots/onhold.png)
+![The OnHold tab: five held songs with their genres and notes, a grip on each to drag it, and Add as a song, Fix and Delete](docs/screenshots/onhold.png)
 
 *OnHold. "Add as a song" moves a held song into Songs in one step.*
 
@@ -269,8 +275,9 @@ The API, for completeness (all JSON):
 | `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
 | `POST /api/youtube/<id>` | `{video: "<link>"}` sets a song's video by hand, `{video: ""}` searches again, `{skip: true}` leaves it out |
-| `POST /api/holds` | `{title, artists?, note?}` |
+| `POST /api/holds` | `{title, artists?, genre?, note?}`: it goes at the end of the list |
 | `PUT`, `DELETE /api/holds/<id>` | with `If-Match: "<updated>"` |
+| `POST /api/holds/<id>/move` | `{"before": <id>}` or `{"after": <id>}`: moves it in the list; not an edit, so it needs no `If-Match` |
 
 ## On the server
 

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdList, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
+  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
   linkedSong, linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
 } from '../web/model.js';
 
@@ -121,6 +121,34 @@ test('Find goes through the songs on hold too, by title, artist or note', () => 
   assert.deepEqual(holdList(data, { words: 'lantern' }).map((h) => h.id), [1]);
   assert.deepEqual(holdList(data, { words: 'phuong' }).map((h) => h.id), [2], 'a note, without its accents');
   assert.deepEqual(holdList(data, { words: '' }).map((h) => h.id), [1, 2, 3]);
+});
+
+test('the OnHold genre filter picks one genre, or the holds with none yet', () => {
+  const data = { genres: GENRES, songs: [], holds: [
+    { id: 1, title: 'Night Market', artists: '', genre: 'VPOP', note: '' },
+    { id: 2, title: 'Rain Song', artists: '', genre: '', note: '' },
+    { id: 3, title: 'Blue Hour', artists: '', genre: 'USUK', note: '' },
+    { id: 4, title: 'Old Row', artists: '', note: '' },
+  ] };
+  assert.deepEqual(holdList(data, { genre: 'USUK' }).map((h) => h.id), [3]);
+  assert.deepEqual(holdList(data, { genre: NO_GENRE }).map((h) => h.id), [2, 4]);
+  assert.deepEqual(holdList(data, { genre: 'ALL', words: 'r' }).map((h) => h.id), [1, 2, 3, 4]);
+  assert.deepEqual(holdList(data, { genre: 'VPOP', words: 'rain' }).map((h) => h.id), []);
+});
+
+test('a hold dropped in a gap lands before the row under it, or after the last', () => {
+  const shown = [10, 20, 30, 40];
+  assert.deepEqual(holdDrop(shown, 30, 0), { before: 10 });
+  assert.deepEqual(holdDrop(shown, 10, 1), { before: 30 });
+  assert.deepEqual(holdDrop(shown, 10, 3), { after: 40 });
+  assert.equal(holdDrop(shown, 20, 1), null, 'its own gap: no move');
+  assert.equal(holdDrop([10], 10, 0), null);
+  assert.equal(holdDrop(shown, 99, 0), null);
+  const holds = [10, 20, 30, 40, 50].map((id) => ({ id }));
+  // A filter hid 20 and 50: dropped after 40, the last on show, 10 still goes before 50.
+  assert.deepEqual(movedHolds(holds, 10, { after: 40 }).map((h) => h.id), [20, 30, 40, 10, 50]);
+  assert.deepEqual(movedHolds(holds, 50, { before: 20 }).map((h) => h.id), [10, 50, 20, 30, 40]);
+  assert.deepEqual(movedHolds(holds, 50, { before: 99 }).map((h) => h.id), [10, 20, 30, 40, 50], 'gone meanwhile: unchanged');
 });
 
 test('a row opens on a second click on it, not on one click', () => {
