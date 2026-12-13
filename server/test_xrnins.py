@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -315,6 +316,36 @@ class Holding(Base):
         self.assertIn("đã thay đổi", self.tg.toasts()[-1])
         self.tap(f"hadd_0_{x.ref_of(self.store.holds()[0])}")
         self.assertIn("Chọn Genre:", self.tg.last_text())
+
+
+    def test_a_held_song_with_its_genre_is_added_at_once(self):
+        self.store.add_hold("Paper Lanterns", "Mai Linh", "", "VPOP")
+        self.store.add_hold("Low Tide", "", "", "USUK")
+        self.tap("stats_onhold")
+        self.assertIn("👤 Mai Linh | VPOP", self.tg.last_text())
+        self.tap(f"hadd_0_{x.ref_of(self.store.holds()[0])}")
+        self.assertEqual([(s["title"], s["genre"]) for s in self.store.songs()], [("Paper Lanterns", "VPOP")])
+        self.assertIn("unhold_", " ".join(self.tg.last_buttons()))
+        self.tap(f"hadd_0_{x.ref_of(self.store.holds()[1])}")  # no artist yet: asked for, as before
+        self.assertIn("Nhập Artist(s)", self.tg.last_text())
+
+
+class OldHolds(unittest.TestCase):
+    def test_holds_from_before_genres_keep_their_order(self):
+        folder = tempfile.mkdtemp(prefix="xrnins-")
+        self.addCleanup(shutil.rmtree, folder)
+        os.makedirs(os.path.join(folder, "data"))
+        db = sqlite3.connect(os.path.join(folder, "data", "xrnins.sqlite"))
+        db.execute("CREATE TABLE holds(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, artists TEXT NOT NULL DEFAULT '', "
+                   "note TEXT NOT NULL DEFAULT '', added INTEGER, updated INTEGER NOT NULL)")
+        db.executemany("INSERT INTO holds(id, title, updated) VALUES(?,?,1)", [(7, "Seven"), (3, "Three")])
+        db.commit()
+        db.close()
+        store = x.Store(os.path.join(folder, "data"))
+        store.add_hold("New", "", "")
+        self.assertEqual([(h["title"], h["genre"]) for h in store.holds()], [("Three", ""), ("Seven", ""), ("New", "")])
+        store.db.close()
+        self.assertEqual([h["title"] for h in x.Store(os.path.join(folder, "data")).holds()], ["Three", "Seven", "New"])
 
 
 class Searching(Base):
@@ -2521,6 +2552,34 @@ class Page(unittest.TestCase):
         self.assertEqual((self.store.youtube_row(song["id"])["video"], self.store.youtube_row(song["id"])["name"]), ("madeup00002", ""))
         for bad in ("https://example.com/", 5, "x" * 501):
             self.assertEqual(self.call("POST", "/api/songs", {"title": "T", "artists": "A", "genre": "VPOP", "video": bad})[0], 400, bad)
+
+    def test_a_hold_keeps_a_genre_or_none(self):
+        status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "Someone", "genre": "j-pop", "note": ""})
+        self.assertEqual((status, hold["genre"]), (201, "JPOP"))
+        self.assertEqual(self.call("POST", "/api/holds", {"title": "Plain"})[1]["genre"], "")
+        for bad in ("polka", 5, True):
+            self.assertEqual(self.call("POST", "/api/holds", {"title": "T", "genre": bad})[0], 400, bad)
+        tag = {"If-Match": f'"{hold["updated"]}"'}
+        status, fixed = self.call("PUT", f"/api/holds/{hold['id']}", {"title": "Later", "artists": "Someone", "genre": "", "note": "x"}, headers=tag)
+        self.assertEqual((status, fixed["genre"], fixed["note"]), (200, "", "x"))
+        self.assertEqual(self.call("GET", "/api/data")[1]["holds"][0]["genre"], "")
+
+    def test_holds_move_before_or_after_another_and_new_ones_go_last(self):
+        a, b, c = (self.call("POST", "/api/holds", {"title": t})[1] for t in ("A", "B", "C"))
+        status, doc = self.call("POST", f"/api/holds/{c['id']}/move", {"before": a["id"]})
+        self.assertEqual((status, [h["title"] for h in doc["holds"]]), (200, ["C", "A", "B"]))
+        self.call("POST", f"/api/holds/{c['id']}/move", {"after": b["id"]})
+        self.call("POST", f"/api/holds/{a['id']}/move", {"after": b["id"]})
+        self.call("POST", "/api/holds", {"title": "D"})
+        self.assertEqual([h["title"] for h in self.call("GET", "/api/data")[1]["holds"]], ["B", "A", "C", "D"])
+        # A move isn't an edit: a form open on the hold elsewhere still saves.
+        tag = {"If-Match": f'"{a["updated"]}"'}
+        self.assertEqual(self.call("PUT", f"/api/holds/{a['id']}", {"title": "A2", "artists": "", "note": ""}, headers=tag)[0], 200)
+        self.assertEqual(self.call("POST", f"/api/holds/{a['id']}/move", {"before": 999})[0], 404)
+        self.assertEqual(self.call("POST", f"/api/holds/999/move", {"before": a["id"]})[0], 404)
+        for bad in ({}, {"before": a["id"], "after": b["id"]}, {"before": "1"}, {"before": True}, {"up": 1}, []):
+            self.assertEqual(self.call("POST", f"/api/holds/{b['id']}/move", bad)[0], 400, bad)
+        self.assertEqual(self.call("POST", f"/api/holds/{b['id']}/move", {"before": a["id"]}, user=None)[0], 401)
 
     def test_a_hold_becomes_a_song_in_one_go(self):
         status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "", "note": "line one\nline two"})

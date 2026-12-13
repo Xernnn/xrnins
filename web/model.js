@@ -53,9 +53,34 @@ export function songList(data, { words = '', genre = 'ALL', oldest = false } = {
     .sort(order);
 }
 
-// The OnHold tab: the songs on hold, in their order, found by title, artist or note.
-export function holdList(data, { words = '' } = {}) {
-  return data.holds.filter((h) => matches(words, h.title, h.artists, h.note));
+// The OnHold tab: the songs on hold, in their order, found by title, artist or note. [genre] is ALL,
+// NONE (those with no genre yet) or one genre.
+export const NO_GENRE = 'NONE';
+export function holdList(data, { words = '', genre = 'ALL' } = {}) {
+  const known = (h) => data.genres.includes(h.genre);
+  return data.holds
+    .filter((h) => genre === 'ALL' || (genre === NO_GENRE ? !known(h) : h.genre === genre))
+    .filter((h) => matches(words, h.title, h.artists, h.note));
+}
+
+// Where a hold dragged in the list lands, as the server takes it: {before: id} or {after: id}, or null
+// when it stays where it was. [shown] are the ids of the rows on show (a filter may hide some), [id]
+// the dragged one's, and [at] the gap it was dropped in, counted among the rows on show without it.
+export function holdDrop(shown, id, at) {
+  const from = shown.indexOf(id);
+  const rest = shown.filter((x) => x !== id);
+  if (from < 0 || !rest.length || at === from) return null;
+  return at < rest.length ? { before: rest[Math.max(0, at)] } : { after: rest[rest.length - 1] };
+}
+
+// The holds after that move, as the server will have them: shown at once, before it answers.
+export function movedHolds(holds, id, { before, after }) {
+  const moving = holds.find((h) => h.id === id);
+  const rest = holds.filter((h) => h.id !== id);
+  const at = rest.findIndex((h) => h.id === (before ?? after));
+  if (!moving || at < 0) return holds;
+  rest.splice(before !== undefined ? at : at + 1, 0, moving);
+  return rest;
 }
 
 // A row opens to be fixed on a second click or tap on it within this long: one click only picks it,

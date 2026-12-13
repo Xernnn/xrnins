@@ -2,8 +2,8 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdList, linkedSong, linkedVideo, playlistCount, secondClick, shouldRefresh, songList,
-  tubeChange, tubeLabel, tubeMark, watchLink,
+  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, secondClick,
+  shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
 } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -56,8 +56,12 @@ function tint(node, genre) {
   return node;
 }
 
-function genreSelect(select, { all = false, value } = {}) {
-  select.replaceChildren(...(all ? ['ALL'] : []).concat(data.genres).map((g) => el('option', { value: g, text: g })));
+// [all] starts the list with ALL, for a filter; [none] with a choice of no genre: [none] is its label.
+function genreSelect(select, { all = false, none = null, value } = {}) {
+  const first = [];
+  if (all) first.push(el('option', { value: 'ALL', text: 'ALL' }));
+  if (none !== null) first.push(el('option', { value: all ? NO_GENRE : '', text: none }));
+  select.replaceChildren(...first, ...data.genres.map((g) => el('option', { value: g, text: g })));
   if (value && [...select.options].some((o) => o.value === value)) select.value = value;
 }
 
@@ -207,6 +211,8 @@ async function load({ quiet = false } = {}) {
     genreSelect($('#artist-genre'), { all: true });
     genreSelect($('#song-genre'), { all: true });
     genreSelect($('#add-song [name=genre]'));
+    genreSelect($('#hold-genre'), { all: true, none: 'No genre' });
+    genreSelect($('#add-hold [name=genre]'), { none: 'Genre' });
   }
   const day = $('#add-song [name=day]');
   day.placeholder = String(data.nextDay);
@@ -481,25 +487,43 @@ $('#add-song').addEventListener('submit', async (e) => {
 
 // ---- OnHold ---------------------------------------------------------------------------------------
 
+function holdFilters() {
+  return { words: $('#find').value, genre: $('#hold-genre').value || 'ALL' };
+}
+
 function renderHolds() {
   stale.delete('holds');
   const n = data.holds.length;
-  const rows = holdList(data, { words: $('#find').value });
+  const rows = holdList(data, holdFilters());
   const total = n === 1 ? '1 song on hold' : `${n} songs on hold`;
   $('#hold-count').textContent = rows.length === n ? total : `${rows.length} of ${total}`;
   $('#holds').replaceChildren(...(rows.length ? rows.map((h) => {
     if (open === `hold:${h.id}`) return holdForm(h);
     if (open === `promote:${h.id}`) return promoteForm(h);
     return holdRow(h);
-  }) : [emptyRow(4, 'Nothing on hold')]));
+  }) : [emptyRow(6, 'Nothing on hold')]));
+}
+
+$('#hold-genre').addEventListener('change', renderHolds);
+
+// A hold's genre, filled with its colour; none yet leaves the cell empty, which isn't wrong here.
+function holdGenre(h, props) {
+  const cell = el('td', { ...props, text: h.genre || '' });
+  return h.genre ? tint(cell, h.genre) : cell;
 }
 
 function holdRow(h) {
   const key = `hold:${h.id}`;
-  return el('tr', { class: 'rec', onclick: opens(key), onmousedown: keepWords },
-    // On a phone the Note column folds away and the note sits under the title.
-    el('td', {}, h.title, h.note ? el('span', { class: 'note-under', text: h.note }) : null),
+  return el('tr', { class: 'rec', 'data-hold': h.id, onclick: opens(key), onmousedown: keepWords },
+    el('td', { class: 'grip' },
+      el('button', { type: 'button', class: 'grip', text: '⠿', title: 'Drag', 'aria-label': `Move "${h.title}"`,
+        onpointerdown: (e) => startDrag(e, h.id), onkeydown: (e) => stepHold(e, h.id) })),
+    // On a phone the Genre and Note columns fold away, and both sit under the title.
+    el('td', {}, h.title,
+      h.genre ? tint(el('span', { class: 'genre-under', text: h.genre }), h.genre) : null,
+      h.note ? el('span', { class: 'note-under', text: h.note }) : null),
     el('td', { text: h.artists }),
+    holdGenre(h, { class: 'genre' }),
     el('td', { class: 'note', text: h.note }),
     el('td', { class: 'act' },
       el('button', { type: 'button', class: 'primary small', 'aria-label': `Add "${h.title}" as a song`, onclick: () => edit(`promote:${h.id}`) },
@@ -508,10 +532,15 @@ function holdRow(h) {
       el('button', { type: 'button', class: 'danger small', text: 'Delete', 'aria-label': `Delete "${h.title}"`, onclick: () => remove('holds', h, `Take "${h.title}" off hold?`) })));
 }
 
+// Fix: the hold itself, its cells typed into where they are.
 function holdForm(h) {
+  const genre = el('select', { name: 'genre' });
+  genreSelect(genre, { none: '—', value: h.genre });
   const form = el('form', { class: 'rowform', 'aria-label': `Fix "${h.title}"` },
+    el('span', { class: 'lead', 'aria-hidden': 'true' }),
     field('Title', el('input', { name: 'title', value: h.title, required: true, maxlength: 200 })),
-    field('Artist(s)', el('input', { name: 'artists', value: h.artists, maxlength: 300 })),
+    field('Artist(s)', el('input', { name: 'artists', value: h.artists, maxlength: 300 }), 'half'),
+    field('Genre', genre, 'half'),
     // A textarea, so a note's line breaks come back as they went in.
     field('Note', el('textarea', { name: 'note', maxlength: 1000, rows: 1, text: h.note })),
     el('span', { class: 'go' },
@@ -520,38 +549,167 @@ function holdForm(h) {
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const f = e.currentTarget;
-    change('holds', h, { title: f.title.value, artists: f.artists.value, note: f.note.value });
+    change('holds', h, { title: f.title.value, artists: f.artists.value, genre: f.genre.value, note: f.note.value });
   });
-  return el('tr', { class: 'editing' }, el('td', { colspan: 4 }, form));
+  return el('tr', { class: 'editing' }, el('td', { colspan: 6 }, form));
 }
 
+// Add as a song: what the song will be, not the hold. It takes the song's day and, with a playlist, its
+// video; it wears the genre's colour as it's picked, and its button says the day it goes in as.
 function promoteForm(h) {
   const genre = el('select', { name: 'genre', required: true });
-  genreSelect(genre);
-  const form = el('form', { class: 'rowform', 'aria-label': `Add "${h.title}" as a song` },
-    el('span', { class: 'fixed' }, el('span', { class: 'f-label', text: 'Title' }), el('strong', { text: h.title })),
-    field('Artist(s)', el('input', { name: 'artists', value: h.artists, required: true, maxlength: 300 })),
-    el('span', { class: 'pair' },
+  genreSelect(genre, { none: 'Genre', value: h.genre });
+  const day = el('input', { name: 'day', type: 'number', step: 1, placeholder: String(data.nextDay), inputmode: 'numeric' });
+  const go = el('button', { class: 'primary small' });
+  const sheet = el('div', { class: 'song-to-be' });
+  const show = () => {
+    go.textContent = `Add as Day ${day.value.trim() || data.nextDay}`;
+    sheet.classList.remove('g', 'odd');
+    sheet.style.removeProperty('--genre');
+    if (genre.value) tint(sheet, genre.value);
+  };
+  day.addEventListener('input', show);
+  genre.addEventListener('change', show);
+  const video = data.playlist
+    ? field('YouTube', el('input', { name: 'video', type: 'url', placeholder: 'Link', maxlength: 500 }))
+    : null;
+  sheet.append(
+    el('strong', { class: 'to-be-title', text: h.title }),
+    h.note ? el('span', { class: 'to-be-note', text: h.note }) : null);
+  const form = el('form', { class: 'promote', 'aria-label': `Add "${h.title}" as a song` },
+    sheet,
+    el('div', { class: 'to-be-fields' },
+      field('Artist(s)', el('input', { name: 'artists', value: h.artists, required: true, maxlength: 300 })),
       field('Genre', genre),
-      field('Day No', el('input', { name: 'day', type: 'number', step: 1, placeholder: String(data.nextDay), inputmode: 'numeric' }))),
-    el('span', { class: 'go' },
-      el('button', { class: 'primary small', text: 'Add to songs' }),
+      field('Day No', day),
+      video),
+    el('div', { class: 'actions' },
+      go,
       el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: () => closeEditor() })));
+  show();
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const f = e.currentTarget;
     const body = { title: h.title, artists: f.artists.value, genre: f.genre.value, fromHold: h.id };
     if (f.day.value !== '') body.day = Number(f.day.value);
+    if (f.video && f.video.value.trim()) {
+      if (!videoOf(f.video.value)) {
+        f.video.setCustomValidity('No video');
+        f.video.reportValidity();
+        f.video.addEventListener('input', () => f.video.setCustomValidity(''), { once: true });
+        return;
+      }
+      body.video = f.video.value.trim();
+    }
     send('api/songs', { method: 'POST', body });
   });
-  return el('tr', { class: 'editing' }, el('td', { colspan: 4 }, form));
+  return el('tr', { class: 'editing promoting' }, el('td', { colspan: 6 }, form));
+}
+
+// ---- moving a hold: drag its grip (mouse, pen or finger), or its arrow keys --------------------------------
+
+let drag = null; // { id, row, rows, startY, y, at, scroller, frame }
+
+// Not while a row is open: redrawing the list would throw away what's typed in it.
+function startDrag(e, id) {
+  if (e.button !== 0 || drag || open) return;
+  e.preventDefault();
+  const handle = e.currentTarget;
+  const row = handle.closest('tr');
+  const rows = [...document.querySelectorAll('#holds tr[data-hold]')];
+  drag = { id, row, rows, startY: e.clientY, y: e.clientY, at: null, scroller: row.closest('.scroll'), startScroll: 0, frame: 0 };
+  drag.startScroll = drag.scroller.scrollTop;
+  handle.setPointerCapture(e.pointerId);
+  row.classList.add('dragging');
+  document.body.classList.add('dragging-hold');
+  const move = (ev) => { drag.y = ev.clientY; follow(); };
+  const end = (ev) => {
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', end);
+    handle.removeEventListener('pointercancel', end);
+    finishDrag(ev.type === 'pointerup');
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  edgeScroll();
+}
+
+// The dragged row follows the pointer; a line shows the gap it would drop into.
+function follow() {
+  const { row, rows, scroller } = drag;
+  row.style.transform = `translateY(${drag.y - drag.startY + scroller.scrollTop - drag.startScroll}px)`;
+  const others = rows.filter((r) => r !== row);
+  let at = others.findIndex((r) => { const b = r.getBoundingClientRect(); return drag.y < b.top + b.height / 2; });
+  if (at < 0) at = others.length;
+  drag.at = at;
+  for (const r of others) r.classList.remove('drop-above', 'drop-below');
+  if (at < others.length) others[at].classList.add('drop-above');
+  else if (others.length) others[others.length - 1].classList.add('drop-below');
+}
+
+// Held near the top or bottom of the list, it scrolls on.
+function edgeScroll() {
+  if (!drag) return;
+  const box = drag.scroller.getBoundingClientRect();
+  const edge = 48;
+  const by = drag.y < box.top + edge ? -8 : drag.y > box.bottom - edge ? 8 : 0;
+  if (by) { drag.scroller.scrollTop += by; follow(); }
+  drag.frame = requestAnimationFrame(edgeScroll);
+}
+
+function finishDrag(dropped) {
+  const { id, row, rows, at, frame } = drag;
+  cancelAnimationFrame(frame);
+  drag = null;
+  row.classList.remove('dragging');
+  row.style.removeProperty('transform');
+  document.body.classList.remove('dragging-hold');
+  for (const r of rows) r.classList.remove('drop-above', 'drop-below');
+  if (!dropped || at === null) return;
+  const shown = rows.map((r) => Number(r.dataset.hold));
+  moveHold(id, holdDrop(shown, id, at));
+}
+
+// Up and down arrows on a grip move its hold one place among those on show.
+function stepHold(e, id) {
+  if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || open) return;
+  e.preventDefault();
+  const shown = holdList(data, holdFilters()).map((h) => h.id);
+  const from = shown.indexOf(id);
+  const at = e.key === 'ArrowUp' ? from - 1 : from + 1;
+  if (at < 0 || at >= shown.length) return;
+  moveHold(id, holdDrop(shown, id, at), true);
+}
+
+// Shown moved at once; the server's order comes back and is kept, unless another move has been made
+// since. If it refused, the list is read again.
+let moves = 0;
+async function moveHold(id, where, refocus = false) {
+  if (!where) return;
+  const mine = ++moves;
+  data.holds = movedHolds(data.holds, id, where);
+  renderHolds();
+  if (refocus) document.querySelector(`#holds tr[data-hold="${id}"] button.grip`)?.focus();
+  try {
+    const doc = await api(`api/holds/${id}/move`, { method: 'POST', body: where });
+    if (!drag && mine === moves) {
+      data.holds = doc.holds;
+      if (!open) renderHolds();
+      if (refocus) document.querySelector(`#holds tr[data-hold="${id}"] button.grip`)?.focus();
+    }
+  } catch (err) {
+    if (err instanceof Stop) return;
+    if (err.status !== 404) alert(err.message);
+    await load({ quiet: true });
+  }
 }
 
 $('#add-hold').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.currentTarget;
-  if (await send('api/holds', { method: 'POST', body: { title: f.title.value, artists: f.artists.value, note: f.note.value } })) {
-    f.title.value = f.artists.value = f.note.value = '';
+  if (await send('api/holds', { method: 'POST', body: { title: f.title.value, artists: f.artists.value, genre: f.genre.value, note: f.note.value } })) {
+    f.title.value = f.artists.value = f.note.value = f.genre.value = '';
   }
 });
 

@@ -23,8 +23,9 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
                                     artists read from them: {video, name, channel, title, artists}
     POST   /api/youtube/<id>        {"video": "<link>"} sets a song's video by hand, {"video": ""} goes
                                     back to searching, {"skip": true} leaves it out of the playlist
-    POST   /api/holds               {title, artists?, note?}
-    PUT    /api/holds/<id>          {title, artists, note}; needs If-Match: "<updated>"
+    POST   /api/holds               {title, artists?, genre?, note?}: it goes at the end of the list
+    PUT    /api/holds/<id>          {title, artists, genre?, note}; needs If-Match: "<updated>"
+    POST   /api/holds/<id>/move     {"before": <id>} or {"after": <id>}: moves it in the list's order
     DELETE /api/holds/<id>          needs If-Match: "<updated>"
 
 Everything under /api needs the owner's login: the first user in the users file, by Basic auth, a
@@ -93,7 +94,7 @@ from xml.etree import ElementTree
 
 # The program's version: the README says it, `--version` prints it, and every answer's Server header
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 # ---- what the bot knows (as in code.gs) --------------------------------------------------------
 
@@ -321,7 +322,8 @@ CREATE TABLE IF NOT EXISTS songs(
     day INTEGER NOT NULL, genre TEXT NOT NULL, added INTEGER, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS holds(
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, artists TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '', added INTEGER, updated INTEGER NOT NULL);
+    note TEXT NOT NULL DEFAULT '', added INTEGER, updated INTEGER NOT NULL,
+    genre TEXT NOT NULL DEFAULT '', pos INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS chat_state(user TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS searches(key TEXT PRIMARY KEY, query TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -332,7 +334,7 @@ CREATE TABLE IF NOT EXISTS youtube(
     at INTEGER NOT NULL DEFAULT 0);
 """
 SONG_FIELDS = "id, title, artists, day, genre, added, updated"
-HOLD_FIELDS = "id, title, artists, note, added, updated"
+HOLD_FIELDS = "id, title, artists, genre, note, added, updated"
 
 
 class Store:
@@ -347,7 +349,20 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        self.add_hold_columns()
         self.dirty = threading.Event()  # set when a song is added, changed or deleted: the playlist follows
+
+    def add_hold_columns(self):
+        """Holds made before 1.4.0 had no genre and no place of their own: their order was their ids',
+        which their places start as."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(holds)")}
+        if "pos" in have:
+            return
+        with self.db:
+            if "genre" not in have:
+                self.db.execute("ALTER TABLE holds ADD COLUMN genre TEXT NOT NULL DEFAULT ''")
+            self.db.execute("ALTER TABLE holds ADD COLUMN pos INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("UPDATE holds SET pos = id")
 
     def rows(self, sql, params=()):
         with self.lock:
@@ -357,7 +372,7 @@ class Store:
         return self.rows(f"SELECT {SONG_FIELDS} FROM songs ORDER BY id")
 
     def holds(self):
-        return self.rows(f"SELECT {HOLD_FIELDS} FROM holds ORDER BY id")
+        return self.rows(f"SELECT {HOLD_FIELDS} FROM holds ORDER BY pos, id")
 
     def song(self, sid):
         found = self.rows(f"SELECT {SONG_FIELDS} FROM songs WHERE id = ?", (sid,))
@@ -389,12 +404,30 @@ class Store:
             self.dirty.set()
             return self.song(cur.lastrowid)
 
-    def add_hold(self, title, artists, note):
+    def add_hold(self, title, artists, note, genre=""):
+        """A new hold goes at the end of the list."""
         with self.lock, self.db:
             stamp = now_ms()
-            cur = self.db.execute("INSERT INTO holds(title, artists, note, added, updated) VALUES(?,?,?,?,?)",
-                                  (title, artists, note, stamp, stamp))
+            (last,) = self.db.execute("SELECT MAX(pos) FROM holds").fetchone()
+            cur = self.db.execute("INSERT INTO holds(title, artists, genre, note, added, updated, pos) VALUES(?,?,?,?,?,?,?)",
+                                  (title, artists, genre, note, stamp, stamp, (last or 0) + 1))
             return self.hold(cur.lastrowid)
+
+    def move_hold(self, hid, before=None, after=None):
+        """Puts the hold just before [before] or just after [after], another hold's id, and numbers the
+        list again from 1. The new list; None if either hold is gone. Moving doesn't count as a change
+        to the hold, so a form open on it on another page still saves."""
+        other = before if before is not None else after
+        with self.lock, self.db:
+            order = [r[0] for r in self.db.execute("SELECT id FROM holds ORDER BY pos, id")]
+            if hid not in order or other not in order:
+                return None
+            if hid != other:
+                order.remove(hid)
+                at = order.index(other)
+                order.insert(at if before is not None else at + 1, hid)
+            self.db.executemany("UPDATE holds SET pos = ? WHERE id = ?", [(n, rid) for n, rid in enumerate(order, 1)])
+        return self.holds()
 
     def update(self, table, rid, fields, expect=None):
         """The new record; None if there's no such id; False if it changed since [expect]."""
@@ -917,7 +950,9 @@ class Bot:
                 return None
             # hadd hands the held song to the add flow; once added, its "Xóa khỏi OnHold" clears the hold.
             title, artists = hold["title"].strip(), (hold["artists"] or "").strip()
-            if artists:
+            if artists and hold["genre"] in GENRES:  # nothing left to ask
+                self.try_add(chat, user, title, artists, hold["genre"])
+            elif artists:
                 store.set_state(user, {"step": "await_genre", "title": title, "artists": artists})
                 self.genre_buttons(chat, title, artists)
             else:
@@ -1110,6 +1145,7 @@ class Bot:
         for i, h in enumerate(items[page * ONHOLD_PER_PAGE:(page + 1) * ONHOLD_PER_PAGE]):
             n, ref = page * ONHOLD_PER_PAGE + i + 1, ref_of(h)
             artists, note = (h["artists"] or "").strip(), (h["note"] or "").strip()
+            artists = " | ".join(filter(None, (artists, h["genre"])))
             text += (f"{n}. <b>{esc(h['title'].strip())}</b>" + (f"\n    👤 {esc(artists)}" if artists else "")
                      + (f"\n    📝 {esc(truncate(note, 100))}" if note else "") + "\n")
             keyboard.append(
@@ -2582,8 +2618,8 @@ def import_xlsx(store, path, replace=False):
             title = cell(row, 0)
             if number < 2 or not title:
                 continue
-            store.db.execute("INSERT INTO holds(id, title, artists, note, added, updated) VALUES(?,?,?,?,NULL,?)",
-                             (number, title, cell(row, 1), cell(row, 2), stamp))
+            store.db.execute("INSERT INTO holds(id, title, artists, note, added, updated, pos) VALUES(?,?,?,?,NULL,?,?)",
+                             (number, title, cell(row, 1), cell(row, 2), stamp, number))
             report["holds"] += 1
         report["videos"], report["videosOut"] = keep_videos(store, before, tubes)
     store.dirty.set()
@@ -3099,8 +3135,13 @@ def clean_song(doc, partial_day=False):
 def clean_hold(doc):
     if not isinstance(doc, dict):
         raise BadInput("body must be an object")
+    genre = doc.get("genre", "")
+    if genre not in ("", None):
+        genre = parse_genre(genre) if isinstance(genre, str) else ""
+        if not genre:
+            raise BadInput("genre must be empty or one of " + ", ".join(GENRES))
     return {"title": clean_text(doc, "title", MAX_TITLE, True), "artists": clean_text(doc, "artists", MAX_ARTISTS, False),
-            "note": clean_text(doc, "note", MAX_NOTE, False)}
+            "genre": genre or "", "note": clean_text(doc, "note", MAX_NOTE, False)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3314,7 +3355,8 @@ class Handler(BaseHTTPRequestHandler):
             cookie = session_cookie(self.app["login"].make_session(user), SESSION_S)
             return self.send(200, '{"ok":true}', "application/json", {"Set-Cookie": cookie})
         tube = re.fullmatch(r"/api/youtube/([0-9]{1,12})", path)
-        if path not in ("/api/songs", "/api/holds") and not tube:
+        move = re.fullmatch(r"/api/holds/([0-9]{1,12})/move", path)
+        if path not in ("/api/songs", "/api/holds") and not tube and not move:
             return self.send(404, "not found")
         if not self.owner():
             return None
@@ -3324,10 +3366,12 @@ class Handler(BaseHTTPRequestHandler):
         store = self.app["store"]
         if tube:
             return self.set_video(int(tube.group(1)), doc)
+        if move:
+            return self.move_hold(int(move.group(1)), doc)
         try:
             if path == "/api/holds":
                 h = clean_hold(doc)
-                return self.send_json(store.add_hold(h["title"], h["artists"], h["note"]), 201)
+                return self.send_json(store.add_hold(h["title"], h["artists"], h["note"], h["genre"]), 201)
             s = clean_song(doc, partial_day=True)
             from_hold = doc.get("fromHold")
             if from_hold is not None and (isinstance(from_hold, bool) or not isinstance(from_hold, int) or not store.hold(from_hold)):
@@ -3400,6 +3444,18 @@ class Handler(BaseHTTPRequestHandler):
             row = store.set_youtube(sid, video=vid, name="", channel="", manual=1, skip=0, note="")
         store.dirty.set()
         return self.send_json(youtube_view(row))
+
+    def move_hold(self, hid, doc):
+        """{"before": <id>} or {"after": <id>}: the hold dragged to its new place; the list as it is now."""
+        if not isinstance(doc, dict) or len(doc) != 1 or not set(doc) <= {"before", "after"}:
+            return self.send(400, 'send {"before": <id>} or {"after": <id>}')
+        (side, other), = doc.items()
+        if isinstance(other, bool) or not isinstance(other, int):
+            return self.send(400, f"{side} must be an OnHold entry's id")
+        order = self.app["store"].move_hold(hid, **{side: other})
+        if order is None:
+            return self.send(404, "no such OnHold entry; it may have been deleted")
+        return self.send_json({"holds": order})
 
     def changed(self, result, table, rid):
         store = self.app["store"]
