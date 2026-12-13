@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
+  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, randomPick, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
   linkedSong, linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
 } from '../web/model.js';
 
@@ -279,4 +279,17 @@ test("a link names a song by its id, and one that isn't here or doesn't fit name
   for (const hash of ['', '#', '#song/', '#song/8', '#song/07', '#song/7/delete', '#song/-7', '#song/7x', '#hold/7', '#song/undefined']) {
     assert.equal(linkedSong(hash, songs), null, hash);
   }
+});
+
+test('Random picks any hold on show, but not the one it picked last while there are others', () => {
+  const holds = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  assert.equal(randomPick(holds, null, () => 0).id, 1);
+  assert.equal(randomPick(holds, null, () => 0.999).id, 3);
+  assert.equal(randomPick(holds, 1, () => 0).id, 2, 'the last pick is left out');
+  assert.equal(randomPick(holds, 3, () => 0.999).id, 2);
+  assert.equal(randomPick([{ id: 7 }], 7, () => 0.5).id, 7, 'the only one, again');
+  assert.equal(randomPick([], null), null);
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) seen.add(randomPick(holds).id);
+  assert.deepEqual([...seen].sort(), [1, 2, 3]);
 });

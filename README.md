@@ -94,7 +94,8 @@ same columns, full width, with the top rows frozen while the rest scrolls:
 - **OnHold:** Title, Artist(s), Genre (which can wait) and Note, with a genre filter (or "No
   genre"), a row to add to, and Add as a song, Fix and Delete. Drag a row by its ⠿ grip to move it
   (a finger works too), or focus the grip and press the up and down arrows; the bot's OnHold list
-  keeps the same order. Fix changes the hold where it stands. Add as a song opens a different form
+  keeps the same order. Random picks one of the holds on show (the filter and Find count), picks
+  it out and scrolls to it; pressed again, it picks another. Fix changes the hold where it stands. Add as a song opens a different form
   in green: the song it will be, in its genre's colour, with its day (the next one unless typed) and,
   once there's a playlist, its YouTube link; its button says the day it goes in as.
 
