@@ -73,6 +73,13 @@ export function holdDrop(shown, id, at) {
   return at < rest.length ? { before: rest[Math.max(0, at)] } : { after: rest[rest.length - 1] };
 }
 
+// One of [items] at random, for OnHold's Random: never the one picked last ([lastId]) while there's
+// another to pick. [rand] gives a number in [0, 1), as Math.random does.
+export function randomPick(items, lastId = null, rand = Math.random) {
+  const pool = items.length > 1 ? items.filter((it) => it.id !== lastId) : items;
+  return pool.length ? pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))] : null;
+}
+
 // The holds after that move, as the server will have them: shown at once, before it answers.
 export function movedHolds(holds, id, { before, after }) {
   const moving = holds.find((h) => h.id === id);

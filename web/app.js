@@ -2,8 +2,8 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, secondClick,
-  shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
+  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
+  secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
 } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -14,6 +14,7 @@ const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 let data = null; // {genres, colors, nextDay, songs, holds, playlist, youtube}
 let open = null; // the record being edited: "song:<id>", "hold:<id>" or "promote:<id>"
 let linked = null; // the id of the song a link opened, picked out until another row is clicked
+let lucky = null; // the id of the hold Random picked out, until another row is clicked
 let lastClick = null; // the row clicked last, { key, at }, so a second click on it opens it
 
 class Stop extends Error {}
@@ -84,6 +85,7 @@ function opens(key, then = () => edit(key)) {
     }
     lastClick = { key, at };
     linked = null;
+    lucky = null;
     for (const row of document.querySelectorAll('tr.picked')) row.classList.remove('picked');
     e.currentTarget.classList.add('picked');
   };
@@ -497,6 +499,7 @@ function renderHolds() {
   const rows = holdList(data, holdFilters());
   const total = n === 1 ? '1 song on hold' : `${n} songs on hold`;
   $('#hold-count').textContent = rows.length === n ? total : `${rows.length} of ${total}`;
+  $('#hold-random').disabled = !rows.length;
   $('#holds').replaceChildren(...(rows.length ? rows.map((h) => {
     if (open === `hold:${h.id}`) return holdForm(h);
     if (open === `promote:${h.id}`) return promoteForm(h);
@@ -506,6 +509,16 @@ function renderHolds() {
 
 $('#hold-genre').addEventListener('change', renderHolds);
 
+// Random: one of the holds on show (the genre filter and Find count), picked out and scrolled to.
+// Pressed again, it picks another.
+$('#hold-random').addEventListener('click', () => {
+  const pick = randomPick(holdList(data, holdFilters()), lucky);
+  if (!pick) return;
+  lucky = pick.id;
+  renderHolds();
+  document.querySelector(`#holds tr[data-hold="${pick.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+});
+
 // A hold's genre, filled with its colour; none yet leaves the cell empty, which isn't wrong here.
 function holdGenre(h, props) {
   const cell = el('td', { ...props, text: h.genre || '' });
@@ -514,7 +527,7 @@ function holdGenre(h, props) {
 
 function holdRow(h) {
   const key = `hold:${h.id}`;
-  return el('tr', { class: 'rec', 'data-hold': h.id, onclick: opens(key), onmousedown: keepWords },
+  return el('tr', { class: lucky === h.id ? 'rec picked' : 'rec', 'data-hold': h.id, onclick: opens(key), onmousedown: keepWords },
     el('td', { class: 'grip' },
       el('button', { type: 'button', class: 'grip', text: '⠿', title: 'Drag', 'aria-label': `Move "${h.title}"`,
         onpointerdown: (e) => startDrag(e, h.id), onkeydown: (e) => stepHold(e, h.id) })),
