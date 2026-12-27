@@ -19,7 +19,7 @@ SQLite file and the covers in a folder on the home server, and nothing at Google
 file, [server/xrnins.py](server/xrnins.py) (standard library plus `bcrypt`), and a page in
 [web/](web/) with no build step.
 
-![The Dashboard: each artist's songs under their name, in their genre's colour, with the Summary, Artist and Genre counts beside them](docs/screenshots/dashboard.png)
+![The Dashboard: each artist's songs under their name, in their genre's colour, with the Summary, Artist and Genre counts beside them. The title bar says 40 songs, 5 on hold, and covers to Day 600, 266 left](docs/screenshots/dashboard.png)
 
 *The Dashboard, as the sheet had it: the Genre Filter and Sort Day cells, each artist's songs under
 their name, and the counts beside them. Every song in these pictures is made up.*
@@ -99,7 +99,7 @@ same columns, full width, with the top rows frozen while the rest scrolls:
   in green: the song it will be, in its genre's colour, with its day (the next one unless typed) and,
   once there's a playlist, its YouTube link; its button says the day it goes in as.
 
-![The OnHold tab: five held songs with their genres and notes, a grip on each to drag it, and Add as a song, Fix and Delete](docs/screenshots/onhold.png)
+![The OnHold tab: five held songs with their genres and notes, the genre filter and Random above them, a grip on each to drag it, and Add as a song, Fix and Delete](docs/screenshots/onhold.png)
 
 *OnHold. "Add as a song" moves a held song into Songs in one step.*
 
@@ -163,7 +163,7 @@ they're made elsewhere and copied up.
 - It needs time zone data, which Termux's Python lacks; `deploy.sh` installs `tzdata`. Without it
   no cover goes out, and the log and `check --covers` say why.
 
-<img src="docs/screenshots/bot-cover.png" width="440" alt="A transcript of the Daily Story Bot: /start and its greeting, then /sendnow, its please-wait line, and the day's cover with the caption Day 297's cover">
+<img src="docs/screenshots/bot-cover.png" width="440" alt="A transcript of the Daily Story Bot: /start and its greeting, then /sendnow, its please-wait line, and the day's cover with the caption Day 334's cover · Tàu Đêm — Hà Minh Anh, that day's song">
 
 *The Daily Story Bot's real replies to `/start` and `/sendnow`, recorded the same way, with a
 made-up cover.*
