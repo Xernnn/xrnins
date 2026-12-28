@@ -178,8 +178,10 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (letGo()) closeEditor();
 });
-// The page left, or its window shut: asked about as the browser, or the hub's window, asks.
-window.addEventListener('beforeunload', (e) => { if (unsaved()) e.preventDefault(); });
+// The page left, or its window shut: asked about as the browser, or the hub's window, asks. So is
+// text in a row that adds; a genre or an empty row isn't.
+const adding = () => [...document.querySelectorAll('#add-song input, #add-hold input')].some((input) => input.value.trim());
+window.addEventListener('beforeunload', (e) => { if (unsaved() || adding()) e.preventDefault(); });
 
 // ---- signing in --------------------------------------------------------------------------------
 

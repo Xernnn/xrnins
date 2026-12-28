@@ -267,3 +267,30 @@ test('with the server away a save says so, and what was typed or moved is as it 
   await page.call('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   assert.deepEqual(page.errors, []);
 });
+
+test('the window closes without a question unless something is half typed', { skip }, async () => {
+  // Asked as the hub's window asks a page before it closes, reloads or drops it.
+  const heldBack = () => run(`(() => {
+    const event = document.createEvent('BeforeUnloadEvent');
+    event.initEvent('beforeunload', false, true);
+    dispatchEvent(event);
+    return event.defaultPrevented || event.returnValue !== '';
+  })()`);
+  assert.equal(await heldBack(), false);
+  await click('[data-tab=holds]');
+  for (const field of ['#add-song [name=title]', '#add-song [name=artists]', '#add-hold [name=title]', '#add-hold [name=note]']) {
+    await run(`${q(field)}.value = 'Third Rail'`);
+    assert.equal(await heldBack(), true, field);
+    await run(`${q(field)}.value = ''`);
+    assert.equal(await heldBack(), false, field);
+  }
+  // Looked at, a row holds nothing; typed in, it does until it's saved.
+  await click(FIX('holds', 'Tin Robot'));
+  assert.equal(await heldBack(), false);
+  await type(TITLE, 'Tin Robots');
+  assert.equal(await heldBack(), true);
+  await click('tr.editing button.primary');
+  await until(`!${q('tr.editing')}`, 'the save');
+  assert.equal(await heldBack(), false);
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
