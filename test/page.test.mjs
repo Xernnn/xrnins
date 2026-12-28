@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, randomPick, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
+  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, randomPick, saveLabel, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
   linkedSong, linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
 } from '../web/model.js';
 
@@ -123,6 +123,16 @@ test('Find goes through the songs on hold too, by title, artist or note', () => 
   assert.deepEqual(holdList(data, { words: '' }).map((h) => h.id), [1, 2, 3]);
 });
 
+test('the row being fixed stays on show, in its place, whatever Find and the filter ask for', () => {
+  const data = { ...sheet(song('One', 'Ada', 1, 'VPOP'), song('Two', 'Ben', 2, 'USUK'), song('Three', 'Cy', 3, 'VPOP')),
+    holds: [{ id: 1, title: 'Low', artists: 'Ada', note: '', genre: '' }, { id: 2, title: 'High', artists: 'Ben', note: '', genre: 'JPOP' }] };
+  const [one, two] = data.songs;
+  assert.deepEqual(songList(data, { words: 'ada', keep: two.id }).map((s) => s.title), ['Two', 'One']);
+  assert.deepEqual(songList(data, { genre: 'USUK', keep: one.id }).map((s) => s.title), ['Two', 'One']);
+  assert.deepEqual(holdList(data, { words: 'ada', genre: 'JPOP', keep: 1 }).map((h) => h.title), ['Low']);
+  assert.deepEqual(holdList(data, { genre: 'JPOP', keep: 1 }).map((h) => h.title), ['Low', 'High']);
+});
+
 test('the OnHold genre filter picks one genre, or the holds with none yet', () => {
   const data = { genres: GENRES, songs: [], holds: [
     { id: 1, title: 'Night Market', artists: '', genre: 'VPOP', note: '' },
@@ -167,6 +177,12 @@ test('a failed load gets a short label for what went wrong, whatever the status'
   assert.equal(failLabel(403), 'Not the owner');
   assert.equal(failLabel(429), 'Too many tries');
   assert.equal(failLabel(500), 'Error 500');
+});
+
+test("a change that wasn't saved says so, in the server's words when it has some", () => {
+  for (const status of [0, 502, 503, 504]) assert.equal(saveLabel({ status, message: '' }), 'Not saved. Check the connection.');
+  assert.equal(saveLabel({ status: 400, message: 'day: a whole number' }), 'day: a whole number');
+  assert.equal(saveLabel({ status: 500, message: '' }), 'Not saved: Error 500');
 });
 
 test("the bot's banner says what's wrong, and a chat that isn't a chat id is one of those", () => {

@@ -3,7 +3,7 @@
 
 import {
   botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
-  secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
+  saveLabel, secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
 } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -13,6 +13,7 @@ const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 
 let data = null; // {genres, colors, nextDay, songs, holds, playlist, youtube}
 let open = null; // the record being edited: "song:<id>", "hold:<id>" or "promote:<id>"
+let editing = null; // its row, { key, row, was }: what its form said when it opened
 let linked = null; // the id of the song a link opened, picked out until another row is clicked
 let lucky = null; // the id of the hold Random picked out, until another row is clicked
 let lastClick = null; // the row clicked last, { key, at }, so a second click on it opens it
@@ -27,7 +28,12 @@ async function api(path, { method = 'GET', body, tag, auth } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (tag !== undefined) headers['If-Match'] = `"${tag}"`;
   if (auth) headers.Authorization = auth;
-  const r = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+  let r;
+  try {
+    r = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(0, ''); // nothing answered
+  }
   if (r.status === 401 && !auth) { showSignin(); throw new Stop(); }
   const text = await r.text();
   let doc = null;
@@ -94,11 +100,50 @@ function opens(key, then = () => edit(key)) {
 // A double click would also select the word under it: the row opens instead. A drag still selects.
 const keepWords = (e) => { if (e.detail > 1) e.preventDefault(); };
 
+// The open row is made once and drawn again as it is, so what's typed in it stays while Find, a filter
+// or another save redraws the list around it.
+const said = (row) => JSON.stringify([...new FormData(row.querySelector('form'))]);
+function editor(key, make) {
+  if (editing?.key !== key) {
+    const row = make();
+    editing = { key, row, was: said(row) };
+  }
+  return editing.row;
+}
+const unsaved = () => Boolean(editing) && said(editing.row) !== editing.was;
+
+// The id of the record open in [table] ('songs' or 'holds'), or null.
+function openIn(table) {
+  const [kind, id] = (open || '').split(':');
+  return kind && (kind === 'song') === (table === 'songs') ? Number(id) : null;
+}
+
+function drop() {
+  open = null;
+  editing = null;
+}
+
+// Before the open row makes way: one with changes is asked about, and shown if it stays.
+function letGo() {
+  if (unsaved() && !confirm('Discard your changes?')) {
+    showTab(openIn('songs') === null ? 'holds' : 'songs');
+    showEditor();
+    return false;
+  }
+  drop();
+  return true;
+}
+
 // Opens one row for fixing, and so closes any other, in either table.
 function edit(key) {
+  if (open !== key && !letGo()) return;
   open = key;
   renderSongs();
   renderHolds();
+  showEditor();
+}
+
+function showEditor() {
   const row = document.querySelector('tr.editing');
   if (!row) return;
   row.scrollIntoView({ block: 'nearest' });
@@ -106,7 +151,7 @@ function edit(key) {
 }
 
 function closeEditor() {
-  open = null;
+  drop();
   renderSongs();
   renderHolds();
   followLink();
@@ -131,8 +176,12 @@ window.addEventListener('hashchange', () => { if (!open) load({ quiet: true }); 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !open || e.defaultPrevented) return;
   e.preventDefault();
-  closeEditor();
+  if (letGo()) closeEditor();
 });
+// The page left, or its window shut: asked about as the browser, or the hub's window, asks. So is
+// text in a row that adds; a genre or an empty row isn't.
+const adding = () => [...document.querySelectorAll('#add-song input, #add-hold input')].some((input) => input.value.trim());
+window.addEventListener('beforeunload', (e) => { if (unsaved() || adding()) e.preventDefault(); });
 
 // ---- signing in --------------------------------------------------------------------------------
 
@@ -206,13 +255,14 @@ async function load({ quiet = false } = {}) {
     loading = false;
     loadedAt = performance.now();
   }
+  if (open && !(openIn('songs') === null ? data.holds : data.songs).some((it) => it.id === Number(open.split(':')[1]))) drop(); // gone
   $('#signin').hidden = true;
   $('#failed').hidden = true;
   $('#app').hidden = false;
   if (!$('#artist-genre').options.length) {
     genreSelect($('#artist-genre'), { all: true });
     genreSelect($('#song-genre'), { all: true });
-    genreSelect($('#add-song [name=genre]'));
+    genreSelect($('#add-song [name=genre]'), { none: 'Genre' });
     genreSelect($('#hold-genre'), { all: true, none: 'No genre' });
     genreSelect($('#add-hold [name=genre]'), { none: 'Genre' });
   }
@@ -299,6 +349,7 @@ function showSong(id) {
 }
 
 function openSong(id) {
+  if (openIn('songs') !== id && !letGo()) return;
   showSong(id);
   edit(`song:${id}`);
   document.querySelector('#songs tr.editing')?.scrollIntoView({ block: 'center' });
@@ -315,10 +366,10 @@ function songFilters() {
 
 function renderSongs() {
   stale.delete('songs');
-  const rows = songList(data, songFilters());
+  const rows = songList(data, { ...songFilters(), keep: openIn('songs') });
   $('#song-count').textContent = rows.length === data.songs.length ? `${rows.length} songs` : `${rows.length} of ${data.songs.length} songs`;
   $('#songs').replaceChildren(...(rows.length
-    ? rows.map((s) => (open === `song:${s.id}` ? songForm(s) : songRow(s)))
+    ? rows.map((s) => (open === `song:${s.id}` ? editor(open, () => songForm(s)) : songRow(s)))
     : [emptyRow(5, 'No songs')]));
 }
 
@@ -364,7 +415,7 @@ async function saveVideo(s, f) {
     await api(`api/youtube/${s.id}`, { method: 'POST', body });
     return true;
   } catch (err) {
-    if (!(err instanceof Stop)) alert(err.message);
+    if (!(err instanceof Stop)) alert(saveLabel(err));
     return false;
   }
 }
@@ -481,7 +532,7 @@ $('#add-song').addEventListener('submit', async (e) => {
   if (f.day.value !== '') body.day = Number(f.day.value);
   if (addVideo) body.video = addVideo.video;
   if (await send('api/songs', { method: 'POST', body })) {
-    f.title.value = f.artists.value = f.day.value = '';
+    f.title.value = f.artists.value = f.day.value = f.genre.value = '';
     setAddVideo(null);
     f.title.focus();
   }
@@ -496,13 +547,13 @@ function holdFilters() {
 function renderHolds() {
   stale.delete('holds');
   const n = data.holds.length;
-  const rows = holdList(data, holdFilters());
+  const rows = holdList(data, { ...holdFilters(), keep: openIn('holds') });
   const total = n === 1 ? '1 song on hold' : `${n} songs on hold`;
   $('#hold-count').textContent = rows.length === n ? total : `${rows.length} of ${total}`;
   $('#hold-random').disabled = !rows.length;
   $('#holds').replaceChildren(...(rows.length ? rows.map((h) => {
-    if (open === `hold:${h.id}`) return holdForm(h);
-    if (open === `promote:${h.id}`) return promoteForm(h);
+    if (open === `hold:${h.id}`) return editor(open, () => holdForm(h));
+    if (open === `promote:${h.id}`) return editor(open, () => promoteForm(h));
     return holdRow(h);
   }) : [emptyRow(6, 'Nothing on hold')]));
 }
@@ -614,7 +665,7 @@ function promoteForm(h) {
       }
       body.video = f.video.value.trim();
     }
-    send('api/songs', { method: 'POST', body });
+    send('api/songs', { method: 'POST', body }, { table: 'holds', id: h.id });
   });
   return el('tr', { class: 'editing promoting' }, el('td', { colspan: 6 }, form));
 }
@@ -696,16 +747,20 @@ function stepHold(e, id) {
 }
 
 // Shown moved at once; the server's order comes back and is kept, unless another move has been made
-// since. If it refused, the list is read again.
+// since. If one didn't get through, the order goes back to what the server last had, and the list is
+// read again.
 let moves = 0;
+let settled = null; // that order, while a move is on its way
 async function moveHold(id, where, refocus = false) {
   if (!where) return;
   const mine = ++moves;
+  settled ??= data.holds;
   data.holds = movedHolds(data.holds, id, where);
   renderHolds();
   if (refocus) document.querySelector(`#holds tr[data-hold="${id}"] button.grip`)?.focus();
   try {
     const doc = await api(`api/holds/${id}/move`, { method: 'POST', body: where });
+    settled = mine === moves ? null : doc.holds;
     if (!drag && mine === moves) {
       data.holds = doc.holds;
       if (!open) renderHolds();
@@ -713,7 +768,12 @@ async function moveHold(id, where, refocus = false) {
     }
   } catch (err) {
     if (err instanceof Stop) return;
-    if (err.status !== 404) alert(err.message);
+    if (mine === moves) {
+      data.holds = settled ?? data.holds;
+      settled = null;
+      if (!drag) renderHolds();
+    }
+    if (err.status !== 404) alert(saveLabel(err));
     await load({ quiet: true });
   }
 }
@@ -741,8 +801,9 @@ for (const opener of document.querySelectorAll('.opener')) {
 
 // [record] is the one a form is fixing: a save that lost a race with the bot keeps that form and
 // what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
-// closed the form and threw the typing away.
-async function send(path, opts, record) {
+// closed the form and threw the typing away. [table] and [id] name the record this is about, whose
+// row closes once it's done; a row open for another stays, with what's typed in it.
+async function send(path, opts, { table, id, record } = {}) {
   try {
     await api(path, opts);
   } catch (err) {
@@ -754,19 +815,19 @@ async function send(path, opts, record) {
     }
     if (err.status === 412) alert('Changed elsewhere');
     else if (err.status === 404) alert('Deleted elsewhere');
-    else { alert(err.message); return false; }
+    else { alert(saveLabel(err)); return false; }
   }
-  open = null;
+  if (table && openIn(table) === id) drop();
   await load();
   return true;
 }
 
 function change(table, record, body) {
-  return send(`api/${table}/${record.id}`, { method: 'PUT', body, tag: record.updated }, record);
+  return send(`api/${table}/${record.id}`, { method: 'PUT', body, tag: record.updated }, { table, id: record.id, record });
 }
 
 function remove(table, record, question) {
-  if (confirm(question)) send(`api/${table}/${record.id}`, { method: 'DELETE', tag: record.updated });
+  if (confirm(question)) send(`api/${table}/${record.id}`, { method: 'DELETE', tag: record.updated }, { table, id: record.id });
 }
 
 // ---- the sheet's tabs -----------------------------------------------------------------------------------

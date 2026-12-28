@@ -89,7 +89,8 @@ same columns, full width, with the top rows frozen while the rest scrolls:
 - **Songs:** Title, Artist(s), Day No and Genre, with a genre filter and Sort Day (newest first, or
   oldest first as the sheet had them). The yellow row under the header adds a song (a YouTube link
   pasted as its title fills in the title and artist, and ▶ beside Add is its video); double-click a
-  row (double-tap on a phone) to fix or delete it, or press its Fix. Songs the Dashboard can't place
+  row (double-tap on a phone) to fix or delete it, or press its Fix. A row being fixed stays as typed
+  while Find or a filter narrows the list, and is asked about before it closes with changes. Songs the Dashboard can't place
   (an unknown genre, no day) are still listed here so they can be fixed.
 - **OnHold:** Title, Artist(s), Genre (which can wait) and Note, with a genre filter (or "No
   genre"), a row to add to, and Add as a song, Fix and Delete. Drag a row by its ⠿ grip to move it
@@ -258,8 +259,9 @@ The log says how it goes, on `youtube:` lines (`youtube: Day 307 is in the playl
   `device-tokens.json` beside the users file and revoked on its own. Only the owner's let in, and
   none can be traded for the cookie. A wrong one counts as a wrong password. One made for the
   service `xrnins` signs in.
-- Ten wrong passwords from one address within 15 minutes lock that address out (429) for the rest
-  of the window, and a right one clears only its own name's mistakes.
+- Ten different wrong passwords from one address within 15 minutes lock that address out (429) until
+  they age out, but for the devices already signed in there, and a right one clears only its own
+  name's mistakes.
 - Writes from another site's page are refused. Bodies over 64 KB, text past the field limits
   (title 200, artists 300, note 1,000), control characters and lone surrogates get a 400, and every
   change to a song or hold needs `If-Match` with the version it was read at (412 otherwise).
@@ -283,7 +285,7 @@ The API, for completeness (all JSON):
 ## On the server
 
 It runs on the home server as the runit service `xrnins`, on port 5239, published at
-`/xrnins` through Tailscale Funnel. Version 1.5.0: `VERSION` in `server/xrnins.py`, which
+`/xrnins` through Tailscale Funnel. Version 1.6.0: `VERSION` in `server/xrnins.py`, which
 `xrnins.py --version` prints and every answer's `Server` header carries. It was called xrninsta
 until 30 November 2026. Its files:
 
@@ -299,7 +301,9 @@ until 30 November 2026. Its files:
   Script), `twice` (another copy is polling with the same token), `nochat`, `badchat` (the chat
   in bot.json isn't a chat id, the number Telegram gives a chat, so it answers no one; said as soon
   as it starts), `otherchat` (a message came from a chat other than bot.json's, until bot.json's
-  own chat is heard from again), `unreachable`, `refused`. The playlist says `youtube: ok`, `quota`
+  own chat is heard from again), `unreachable`, `refused`. A connection lost or a busy answer is
+  tried again at once and said, here and on the page, only after five minutes of it, and then once
+  more when it's over (`bot: ok: back after 12 min`). The playlist says `youtube: ok`, `quota`
   (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `busy` (YouTube said it's busy;
   tried again in five minutes, then ten, doubling to an hour, and once an hour after 1,500 units
   of busy answers in a day), `unreachable` or `error`. Every update a bot ignores is logged
@@ -422,15 +426,18 @@ The page is set in MiSans, the font of every xrn app, served with it (`web/MiSan
 ```sh
 cd server && python3 -m unittest test_xrnins
 node --test test
+node --test test/page.e2e.mjs
 ```
 
-The first (190 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+The first (202 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (22) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (27) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
 the bots' banner and the covers' runway, a pasted link, when the page loads again, the song an address
-names, and each song's video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
+names, and each song's video mark and link); the third drives the page itself in headless Chromium
+against a made-up server (skipped where there is no Chromium): what's typed in it isn't lost without
+a word. Every song in them is made up; never add real ones, an export of the sheet, or a real
 cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 
@@ -448,7 +455,7 @@ a plain transcript and screenshotted in headless Chromium. Nothing reached Teleg
 | `server/test_xrnins.py` | its tests |
 | `server/deploy.sh` | installs or updates it on the home server |
 | `web/` | the page: `index.html`, `app.js` (the DOM), `model.js` (the arithmetic), `style.css`, the icon, and the font with its note (`web/README.md`) |
-| `test/page.test.mjs` | the page's tests |
+| `test/page.test.mjs`, `test/page.e2e.mjs` | the page's tests, without a browser and in one |
 | `apps-script/code.gs`, `apps-script/coverbot.gs` | the Apps Scripts it replaced |
 | `docs/screenshots/` | the pictures above |
 

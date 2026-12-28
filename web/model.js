@@ -44,23 +44,22 @@ export function dashboard(data, { genre = 'ALL', oldest = false, words = '' } = 
 }
 
 // The Songs tab: every song, odd ones included so they can be fixed, found by title or artist
-// whatever the accents, newest first unless asked for the sheet's own order.
-export function songList(data, { words = '', genre = 'ALL', oldest = false } = {}) {
+// whatever the accents, newest first unless asked for the sheet's own order. [keep] is the id of the
+// one being fixed, which stays on show whatever is asked for.
+export function songList(data, { words = '', genre = 'ALL', oldest = false, keep = null } = {}) {
   const order = oldest ? (a, b) => a.day - b.day || a.id - b.id : (a, b) => b.day - a.day || b.id - a.id;
   return data.songs
-    .filter((s) => genre === 'ALL' || s.genre === genre)
-    .filter((s) => matches(words, s.title, s.artists))
+    .filter((s) => s.id === keep || ((genre === 'ALL' || s.genre === genre) && matches(words, s.title, s.artists)))
     .sort(order);
 }
 
 // The OnHold tab: the songs on hold, in their order, found by title, artist or note. [genre] is ALL,
-// NONE (those with no genre yet) or one genre.
+// NONE (those with no genre yet) or one genre; [keep] as in songList.
 export const NO_GENRE = 'NONE';
-export function holdList(data, { words = '', genre = 'ALL' } = {}) {
+export function holdList(data, { words = '', genre = 'ALL', keep = null } = {}) {
   const known = (h) => data.genres.includes(h.genre);
-  return data.holds
-    .filter((h) => genre === 'ALL' || (genre === NO_GENRE ? !known(h) : h.genre === genre))
-    .filter((h) => matches(words, h.title, h.artists, h.note));
+  const picked = (h) => genre === 'ALL' || (genre === NO_GENRE ? !known(h) : h.genre === genre);
+  return data.holds.filter((h) => h.id === keep || (picked(h) && matches(words, h.title, h.artists, h.note)));
 }
 
 // Where a hold dragged in the list lands, as the server takes it: {before: id} or {after: id}, or null
@@ -118,6 +117,13 @@ export function failLabel(status) {
   if (status === 403) return 'Not the owner';
   if (status === 429) return 'Too many tries';
   return `Error ${status}`;
+}
+
+// What to say of a change the server didn't take: its own words where it has some. A server that's
+// away has none, whether nothing answers or the proxy in front of it does, with an empty 502.
+export function saveLabel({ status, message }) {
+  if (failLabel(status) === 'Server unreachable') return 'Not saved. Check the connection.';
+  return message || `Not saved: ${failLabel(status)}`;
 }
 
 // What the banner under the title bar says about the bot, from /api/status, or null when it's running.
