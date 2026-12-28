@@ -255,7 +255,7 @@ async function load({ quiet = false } = {}) {
   if (!$('#artist-genre').options.length) {
     genreSelect($('#artist-genre'), { all: true });
     genreSelect($('#song-genre'), { all: true });
-    genreSelect($('#add-song [name=genre]'));
+    genreSelect($('#add-song [name=genre]'), { none: 'Genre' });
     genreSelect($('#hold-genre'), { all: true, none: 'No genre' });
     genreSelect($('#add-hold [name=genre]'), { none: 'Genre' });
   }
@@ -525,7 +525,7 @@ $('#add-song').addEventListener('submit', async (e) => {
   if (f.day.value !== '') body.day = Number(f.day.value);
   if (addVideo) body.video = addVideo.video;
   if (await send('api/songs', { method: 'POST', body })) {
-    f.title.value = f.artists.value = f.day.value = '';
+    f.title.value = f.artists.value = f.day.value = f.genre.value = '';
     setAddVideo(null);
     f.title.focus();
   }

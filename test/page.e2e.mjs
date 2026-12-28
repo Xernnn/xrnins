@@ -217,3 +217,21 @@ test('a row with changes stays open when something else is saved or deleted, and
   for (let i = 0; i < 40 && !page.asked.length; i += 1) await pause(50);
   assert.deepEqual(page.asked, ['leave?']);
 });
+
+test("a new song's genre is picked, never the list's first by default", { skip }, async () => {
+  await click('[data-tab=songs]');
+  assert.equal(await value('#add-song [name=genre]'), '');
+  assert.equal(await run(`${q('#add-song [name=genre]')}.selectedOptions[0].text`), 'Genre');
+  await type('#add-song [name=title]', 'Third Rail');
+  await type('#add-song [name=artists]', 'Ada');
+  await click('#add-song button');
+  await pause(200);
+  assert.deepEqual(writes, [], 'nothing goes without one');
+  await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+  await click('#add-song button');
+  await until('document.querySelectorAll("#songs tr.rec").length === 4', 'the song');
+  assert.deepEqual(writes, [['POST', 'api/songs', { title: 'Third Rail', artists: 'Ada', genre: 'USUK' }]]);
+  // The next one starts without a genre too, as a new hold does.
+  assert.equal(await value('#add-song [name=genre]'), '');
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
