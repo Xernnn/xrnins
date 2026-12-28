@@ -260,6 +260,17 @@ class TelegramAnswers(unittest.TestCase):
         self.assertEqual([c.args[0] for c in logged.call_args_list],
                          ["telegram sendMessage: IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)"])
 
+    def test_a_refusal_cut_short_is_still_a_refusal(self):
+        # The connection dropping while a 502's page was read raised out of the call: the song had
+        # been added, and the chat got "❌ CRASH LOG" in place of its Undo button.
+        for cut in (ConnectionResetError(104, "Connection reset by peer"), TimeoutError("timed out"),
+                    http.client.IncompleteRead(b"<html>", 90)):
+            err = x.urllib.error.HTTPError("https://api.telegram.org/", 502, "Bad Gateway", {}, None)
+            err.read = mock.Mock(side_effect=cut)
+            with mock.patch.object(x.urllib.request, "urlopen", side_effect=err), mock.patch.object(x, "log"):
+                answer = x.Telegram("123:abc").call("sendMessage", {"chat_id": 1, "text": "hi"})
+            self.assertEqual((answer["ok"], answer["error_code"]), (False, 502), cut)
+
     def test_the_token_never_reaches_the_log_or_the_status(self):
         # http.client refuses a URL with a space in it and says the URL in its refusal, token and
         # all; the poller wrote that to the log and to /api/status, which the page shows.
@@ -2258,6 +2269,20 @@ class GoogleAnswers(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(doc["error"]["message"], "IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)")
         self.assertEqual(keeper.status["state"], "unreachable")
+
+    def test_a_refusal_cut_short_keeps_its_code(self):
+        # The connection dropping while a 503's body was read raised out of http_json, past the
+        # keeper's own handling of a change that may have been made: the playlist wasn't read again,
+        # and a video that had gone in went in a second time.
+        err = x.urllib.error.HTTPError(x.YT_API, 503, "Service Unavailable", {}, None)
+        err.read = mock.Mock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+        with mock.patch.object(x.urllib.request, "urlopen", side_effect=err):
+            self.assertEqual(x.http_json("POST", x.YT_API, body={}), (503, {}))
+        api = x.YouTubeApi("id", "secret", "refresh")
+        api.access, api.expires = "token", time.monotonic() + 3000
+        with mock.patch.object(x.urllib.request, "urlopen", side_effect=err), self.assertRaises(x.YouTubeError) as said:
+            api.request("POST", "playlistItems", body={})
+        self.assertTrue(said.exception.maybe_made)
 
 
 class YouTubeSigningIn(unittest.TestCase):

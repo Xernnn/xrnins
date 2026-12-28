@@ -563,7 +563,7 @@ class Telegram:
         except urllib.error.HTTPError as e:
             try:
                 answer = json.loads(e.read())
-            except ValueError:
+            except (ValueError, OSError, http.client.HTTPException):  # not JSON, or cut short: its code still says what it was
                 answer = {"ok": False, "error_code": e.code, "description": str(e)}
         except (OSError, ValueError, http.client.HTTPException) as e:
             # HTTPException: an answer cut short (IncompleteRead), which isn't an OSError, or a token
@@ -1885,7 +1885,11 @@ def http_json(method, url, form=None, body=None, headers=None, timeout=30):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
+        status = e.code
+        try:
+            raw = e.read()
+        except (OSError, http.client.HTTPException):  # cut short: its code still says what it was
+            raw = b""
     except (OSError, http.client.HTTPException) as e:  # HTTPException: an answer cut short, for one
         return 0, {"error": {"message": f"{type(e).__name__}: {e}"}}
     try:
