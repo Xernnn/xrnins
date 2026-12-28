@@ -3215,7 +3215,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
         for k, v in (headers or {}).items():
             self.send_header(k, v)
-        if self.headers.get("Content-Length") not in (None, "0") and not self.body_read:
+        if self.headers.get("Transfer-Encoding") or (
+                self.headers.get("Content-Length") not in (None, "0") and not self.body_read):
+            # Refused before reading it, or sent chunked, which body() never reads: left in the
+            # pipe, it would pass for the next request.
             self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD" and code != 304:

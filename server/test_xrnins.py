@@ -2501,6 +2501,27 @@ class Page(unittest.TestCase):
         self.assertIn("connection dropped: ConnectionResetError", log)
         self.assertEqual(self.store.holds(), [])
 
+    def test_a_body_sent_in_chunks_is_never_taken_for_the_next_request(self):
+        # Its length isn't in Content-Length, so it was left unread on a connection kept open: its
+        # bytes were read as a second request, and the answer to them went to whoever used the
+        # connection next, which behind the proxy can be another caller.
+        import socket
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as log:
+            with socket.create_connection(("127.0.0.1", self.srv.server_address[1]), timeout=10) as s:
+                s.sendall(b"POST /xrnins/session HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                          b"5\r\nhello\r\n0\r\n\r\n")
+                got = b""
+                try:
+                    while chunk := s.recv(4096):
+                        got += chunk
+                except ConnectionResetError:  # closed with the body still unread
+                    pass
+            time.sleep(0.05)
+        self.assertEqual(1, got.count(b"HTTP/1.1 "), got)
+        self.assertRegex(got, rb"^HTTP/1\.1 401 ")
+        self.assertIn(b"Connection: close", got)
+        self.assertNotIn("Bad request syntax", log.getvalue())
+
     def idle_after(self, ask):
         """A kept-alive connection left idle past the handler's timeout, after one request if [ask]."""
         import socket
