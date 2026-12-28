@@ -13,6 +13,7 @@ const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 
 let data = null; // {genres, colors, nextDay, songs, holds, playlist, youtube}
 let open = null; // the record being edited: "song:<id>", "hold:<id>" or "promote:<id>"
+let editing = null; // its row, { key, row, was }: what its form said when it opened
 let linked = null; // the id of the song a link opened, picked out until another row is clicked
 let lucky = null; // the id of the hold Random picked out, until another row is clicked
 let lastClick = null; // the row clicked last, { key, at }, so a second click on it opens it
@@ -94,11 +95,50 @@ function opens(key, then = () => edit(key)) {
 // A double click would also select the word under it: the row opens instead. A drag still selects.
 const keepWords = (e) => { if (e.detail > 1) e.preventDefault(); };
 
+// The open row is made once and drawn again as it is, so what's typed in it stays while Find, a filter
+// or another save redraws the list around it.
+const said = (row) => JSON.stringify([...new FormData(row.querySelector('form'))]);
+function editor(key, make) {
+  if (editing?.key !== key) {
+    const row = make();
+    editing = { key, row, was: said(row) };
+  }
+  return editing.row;
+}
+const unsaved = () => Boolean(editing) && said(editing.row) !== editing.was;
+
+// The id of the record open in [table] ('songs' or 'holds'), or null.
+function openIn(table) {
+  const [kind, id] = (open || '').split(':');
+  return kind && (kind === 'song') === (table === 'songs') ? Number(id) : null;
+}
+
+function drop() {
+  open = null;
+  editing = null;
+}
+
+// Before the open row makes way: one with changes is asked about, and shown if it stays.
+function letGo() {
+  if (unsaved() && !confirm('Discard your changes?')) {
+    showTab(openIn('songs') === null ? 'holds' : 'songs');
+    showEditor();
+    return false;
+  }
+  drop();
+  return true;
+}
+
 // Opens one row for fixing, and so closes any other, in either table.
 function edit(key) {
+  if (open !== key && !letGo()) return;
   open = key;
   renderSongs();
   renderHolds();
+  showEditor();
+}
+
+function showEditor() {
   const row = document.querySelector('tr.editing');
   if (!row) return;
   row.scrollIntoView({ block: 'nearest' });
@@ -106,7 +146,7 @@ function edit(key) {
 }
 
 function closeEditor() {
-  open = null;
+  drop();
   renderSongs();
   renderHolds();
   followLink();
@@ -131,8 +171,10 @@ window.addEventListener('hashchange', () => { if (!open) load({ quiet: true }); 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !open || e.defaultPrevented) return;
   e.preventDefault();
-  closeEditor();
+  if (letGo()) closeEditor();
 });
+// The page left, or its window shut: asked about as the browser, or the hub's window, asks.
+window.addEventListener('beforeunload', (e) => { if (unsaved()) e.preventDefault(); });
 
 // ---- signing in --------------------------------------------------------------------------------
 
@@ -206,6 +248,7 @@ async function load({ quiet = false } = {}) {
     loading = false;
     loadedAt = performance.now();
   }
+  if (open && !(openIn('songs') === null ? data.holds : data.songs).some((it) => it.id === Number(open.split(':')[1]))) drop(); // gone
   $('#signin').hidden = true;
   $('#failed').hidden = true;
   $('#app').hidden = false;
@@ -299,6 +342,7 @@ function showSong(id) {
 }
 
 function openSong(id) {
+  if (openIn('songs') !== id && !letGo()) return;
   showSong(id);
   edit(`song:${id}`);
   document.querySelector('#songs tr.editing')?.scrollIntoView({ block: 'center' });
@@ -315,10 +359,10 @@ function songFilters() {
 
 function renderSongs() {
   stale.delete('songs');
-  const rows = songList(data, songFilters());
+  const rows = songList(data, { ...songFilters(), keep: openIn('songs') });
   $('#song-count').textContent = rows.length === data.songs.length ? `${rows.length} songs` : `${rows.length} of ${data.songs.length} songs`;
   $('#songs').replaceChildren(...(rows.length
-    ? rows.map((s) => (open === `song:${s.id}` ? songForm(s) : songRow(s)))
+    ? rows.map((s) => (open === `song:${s.id}` ? editor(open, () => songForm(s)) : songRow(s)))
     : [emptyRow(5, 'No songs')]));
 }
 
@@ -496,13 +540,13 @@ function holdFilters() {
 function renderHolds() {
   stale.delete('holds');
   const n = data.holds.length;
-  const rows = holdList(data, holdFilters());
+  const rows = holdList(data, { ...holdFilters(), keep: openIn('holds') });
   const total = n === 1 ? '1 song on hold' : `${n} songs on hold`;
   $('#hold-count').textContent = rows.length === n ? total : `${rows.length} of ${total}`;
   $('#hold-random').disabled = !rows.length;
   $('#holds').replaceChildren(...(rows.length ? rows.map((h) => {
-    if (open === `hold:${h.id}`) return holdForm(h);
-    if (open === `promote:${h.id}`) return promoteForm(h);
+    if (open === `hold:${h.id}`) return editor(open, () => holdForm(h));
+    if (open === `promote:${h.id}`) return editor(open, () => promoteForm(h));
     return holdRow(h);
   }) : [emptyRow(6, 'Nothing on hold')]));
 }
@@ -614,7 +658,7 @@ function promoteForm(h) {
       }
       body.video = f.video.value.trim();
     }
-    send('api/songs', { method: 'POST', body });
+    send('api/songs', { method: 'POST', body }, { table: 'holds', id: h.id });
   });
   return el('tr', { class: 'editing promoting' }, el('td', { colspan: 6 }, form));
 }
@@ -741,8 +785,9 @@ for (const opener of document.querySelectorAll('.opener')) {
 
 // [record] is the one a form is fixing: a save that lost a race with the bot keeps that form and
 // what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
-// closed the form and threw the typing away.
-async function send(path, opts, record) {
+// closed the form and threw the typing away. [table] and [id] name the record this is about, whose
+// row closes once it's done; a row open for another stays, with what's typed in it.
+async function send(path, opts, { table, id, record } = {}) {
   try {
     await api(path, opts);
   } catch (err) {
@@ -756,17 +801,17 @@ async function send(path, opts, record) {
     else if (err.status === 404) alert('Deleted elsewhere');
     else { alert(err.message); return false; }
   }
-  open = null;
+  if (table && openIn(table) === id) drop();
   await load();
   return true;
 }
 
 function change(table, record, body) {
-  return send(`api/${table}/${record.id}`, { method: 'PUT', body, tag: record.updated }, record);
+  return send(`api/${table}/${record.id}`, { method: 'PUT', body, tag: record.updated }, { table, id: record.id, record });
 }
 
 function remove(table, record, question) {
-  if (confirm(question)) send(`api/${table}/${record.id}`, { method: 'DELETE', tag: record.updated });
+  if (confirm(question)) send(`api/${table}/${record.id}`, { method: 'DELETE', tag: record.updated }, { table, id: record.id });
 }
 
 // ---- the sheet's tabs -----------------------------------------------------------------------------------

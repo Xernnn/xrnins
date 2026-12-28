@@ -123,6 +123,16 @@ test('Find goes through the songs on hold too, by title, artist or note', () => 
   assert.deepEqual(holdList(data, { words: '' }).map((h) => h.id), [1, 2, 3]);
 });
 
+test('the row being fixed stays on show, in its place, whatever Find and the filter ask for', () => {
+  const data = { ...sheet(song('One', 'Ada', 1, 'VPOP'), song('Two', 'Ben', 2, 'USUK'), song('Three', 'Cy', 3, 'VPOP')),
+    holds: [{ id: 1, title: 'Low', artists: 'Ada', note: '', genre: '' }, { id: 2, title: 'High', artists: 'Ben', note: '', genre: 'JPOP' }] };
+  const [one, two] = data.songs;
+  assert.deepEqual(songList(data, { words: 'ada', keep: two.id }).map((s) => s.title), ['Two', 'One']);
+  assert.deepEqual(songList(data, { genre: 'USUK', keep: one.id }).map((s) => s.title), ['Two', 'One']);
+  assert.deepEqual(holdList(data, { words: 'ada', genre: 'JPOP', keep: 1 }).map((h) => h.title), ['Low']);
+  assert.deepEqual(holdList(data, { genre: 'JPOP', keep: 1 }).map((h) => h.title), ['Low', 'High']);
+});
+
 test('the OnHold genre filter picks one genre, or the holds with none yet', () => {
   const data = { genres: GENRES, songs: [], holds: [
     { id: 1, title: 'Night Market', artists: '', genre: 'VPOP', note: '' },

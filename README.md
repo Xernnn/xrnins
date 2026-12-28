@@ -89,7 +89,8 @@ same columns, full width, with the top rows frozen while the rest scrolls:
 - **Songs:** Title, Artist(s), Day No and Genre, with a genre filter and Sort Day (newest first, or
   oldest first as the sheet had them). The yellow row under the header adds a song (a YouTube link
   pasted as its title fills in the title and artist, and ▶ beside Add is its video); double-click a
-  row (double-tap on a phone) to fix or delete it, or press its Fix. Songs the Dashboard can't place
+  row (double-tap on a phone) to fix or delete it, or press its Fix. A row being fixed stays as typed
+  while Find or a filter narrows the list, and is asked about before it closes with changes. Songs the Dashboard can't place
   (an unknown genre, no day) are still listed here so they can be fixed.
 - **OnHold:** Title, Artist(s), Genre (which can wait) and Note, with a genre filter (or "No
   genre"), a row to add to, and Add as a song, Fix and Delete. Drag a row by its ⠿ grip to move it
@@ -424,15 +425,18 @@ The page is set in MiSans, the font of every xrn app, served with it (`web/MiSan
 ```sh
 cd server && python3 -m unittest test_xrnins
 node --test test
+node --test test/page.e2e.mjs
 ```
 
 The first (202 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (22) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (26) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
 the bots' banner and the covers' runway, a pasted link, when the page loads again, the song an address
-names, and each song's video mark and link). Every song in them is made up; never add real ones, an export of the sheet, or a real
+names, and each song's video mark and link); the third drives the page itself in headless Chromium
+against a made-up server (skipped where there is no Chromium): what's typed in it isn't lost without
+a word. Every song in them is made up; never add real ones, an export of the sheet, or a real
 cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 
@@ -450,7 +454,7 @@ a plain transcript and screenshotted in headless Chromium. Nothing reached Teleg
 | `server/test_xrnins.py` | its tests |
 | `server/deploy.sh` | installs or updates it on the home server |
 | `web/` | the page: `index.html`, `app.js` (the DOM), `model.js` (the arithmetic), `style.css`, the icon, and the font with its note (`web/README.md`) |
-| `test/page.test.mjs` | the page's tests |
+| `test/page.test.mjs`, `test/page.e2e.mjs` | the page's tests, without a browser and in one |
 | `apps-script/code.gs`, `apps-script/coverbot.gs` | the Apps Scripts it replaced |
 | `docs/screenshots/` | the pictures above |
 

@@ -1,0 +1,219 @@
+// The page itself (web/app.js) in headless Chromium, against a made-up server run here: what's typed
+// in it is never lost without a word.
+//     node --test test/page.e2e.mjs
+// Chromium is XRNINS_CHROME, Playwright's headless shell in ~/.cache/ms-playwright, or the system's;
+// without one these are skipped. Every song here is made up; never put real ones in this repo.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
+import { after, before, beforeEach, test } from 'node:test';
+
+function findChrome() {
+  const cache = join(homedir(), '.cache', 'ms-playwright');
+  const shells = existsSync(cache) ? readdirSync(cache).filter((d) => d.startsWith('chromium_headless_shell-')).sort().reverse() : [];
+  return [process.env.XRNINS_CHROME, ...shells.map((d) => join(cache, d, 'chrome-headless-shell-linux64', 'chrome-headless-shell')),
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((exe) => exe && existsSync(exe));
+}
+const CHROME = findChrome();
+const skip = CHROME ? false : 'no Chromium here';
+
+// ---- the made-up server: the page's files, and just enough of its API ----------------------------------
+
+const WEB = new URL('../web/', import.meta.url).pathname;
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
+let db; // what it holds
+let down; // null, or the status it answers every write with, and an empty body: a proxy whose server is gone
+let writes; // the writes it was sent, [method, path, body]
+
+const song = (id, title, artists, day, genre) => ({ id, title, artists, day, genre, updated: 1 });
+const hold = (id, title, artists, genre, note) => ({ id, title, artists, genre, note, updated: 1 });
+function fresh() {
+  db = {
+    genres: ['VPOP', 'USUK', 'JPOP'], colors: { VPOP: '#ffcccc', USUK: '#ccccff', JPOP: '#ccffcc' }, playlist: '', youtube: {},
+    songs: [song(1, 'Paper Lanterns', 'Mai Linh', 1, 'VPOP'), song(2, 'Low Tide', 'The Gulls', 2, 'USUK'), song(3, 'Glass Garden', 'Aoi Sora', 3, 'JPOP')],
+    holds: [hold(1, 'Tin Robot', 'Bitwise', '', ''), hold(2, 'Night Bus', 'Ada', 'USUK', 'live one'), hold(3, 'Snow Day', 'Ben', '', '')],
+  };
+  down = null;
+  writes = [];
+}
+
+const api = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://x').pathname.replace('/xrnins/', '');
+  const answer = (status, doc) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(doc === undefined ? '' : JSON.stringify(doc)); };
+  if (!path.startsWith('api/')) {
+    const file = join(WEB, path || 'index.html');
+    if (!existsSync(file)) return answer(404);
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
+    return res.end(readFileSync(file));
+  }
+  if (req.method === 'GET') return answer(200, path === 'api/data' ? { ...db, nextDay: 1 + Math.max(...db.songs.map((s) => s.day)) } : { state: 'ok' });
+  let text = '';
+  for await (const part of req) text += part;
+  const body = text ? JSON.parse(text) : null;
+  writes.push([req.method, path, body]);
+  if (down) return answer(down);
+  const [, table, id, move] = path.split('/');
+  if (move) return answer(200, { holds: db.holds });
+  if (req.method === 'POST') db[table].push({ id: 10 + writes.length, note: '', day: 9, ...body, updated: 1 });
+  else if (req.method === 'DELETE') db[table] = db[table].filter((it) => it.id !== Number(id));
+  else db[table] = db[table].map((it) => (it.id === Number(id) ? { ...it, ...body, updated: it.updated + 1 } : it));
+  return answer(200, {});
+});
+
+// ---- the browser, over its own DevTools protocol ----------------------------------------------------------
+
+let page;
+let stop = () => {};
+async function openBrowser() {
+  const profile = mkdtempSync(join(tmpdir(), 'xrnins-chrome-'));
+  const proc = spawn(CHROME, [...(CHROME.endsWith('headless-shell') ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+    '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--disable-background-networking', '--disable-component-update', '--disable-sync',
+    '--disable-gpu', '--window-size=1000,800', 'about:blank'], { stdio: 'ignore', env: { ...process.env, XDG_RUNTIME_DIR: profile, DBUS_SESSION_BUS_ADDRESS: 'disabled:' } });
+  const gone = new Promise((r) => { proc.once('exit', r); });
+  stop = async () => { proc.kill('SIGKILL'); await gone; rmSync(profile, { recursive: true, force: true, maxRetries: 10 }); };
+  const port = join(profile, 'DevToolsActivePort');
+  for (let i = 0; !existsSync(port) || !readFileSync(port, 'utf8').includes('\n'); i += 1) {
+    if (i > 600) throw new Error("Chromium didn't start");
+    await pause(50);
+  }
+  const [at, path] = readFileSync(port, 'utf8').trim().split('\n');
+  const ws = new WebSocket(`ws://127.0.0.1:${at}${path}`);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('Chromium refused the connection')); });
+  const waiting = new Map();
+  let next = 0;
+  let sessionId;
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    next += 1;
+    waiting.set(next, { resolve, reject });
+    setTimeout(() => reject(new Error(`${method}: no answer`)), 10_000).unref();
+    ws.send(JSON.stringify({ id: next, method, params, sessionId }));
+  });
+  page = { asked: [], answer: true, errors: [], call };
+  ws.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    if (m.id) {
+      const w = waiting.get(m.id);
+      waiting.delete(m.id);
+      if (m.error) w.reject(new Error(m.error.message)); else w.resolve(m.result);
+    } else if (m.method === 'Page.javascriptDialogOpening') {
+      page.asked.push(m.params.type === 'beforeunload' ? 'leave?' : m.params.message);
+      call('Page.handleJavaScriptDialog', { accept: page.answer });
+    } else if (m.method === 'Runtime.exceptionThrown') {
+      page.errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    }
+  };
+  const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
+  ({ sessionId } = await call('Target.attachToTarget', { targetId, flatten: true }));
+  await call('Page.enable');
+  await call('Runtime.enable');
+}
+
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function run(js) {
+  const { result, exceptionDetails } = await page.call('Runtime.evaluate', { expression: js, awaitPromise: true, returnByValue: true, userGesture: true });
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  return result.value;
+}
+async function until(js, what) {
+  for (let i = 0; i < 100; i += 1) {
+    if (await run(js)) return;
+    await pause(50);
+  }
+  throw new Error([`never: ${what}`, ...page.errors].join('; '));
+}
+const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
+const value = (sel) => run(`${q(sel)}?.value ?? null`);
+const click = (sel) => run(`${q(sel)}.click()`);
+/** [text] typed into a field in place of what it holds. */
+async function type(sel, text) {
+  await run(`${q(sel)}.focus(); ${q(sel)}.select?.()`);
+  await page.call('Input.insertText', { text });
+}
+/** A key; one that brings up a question gets no answer from the browser, so none is waited for. */
+async function press(key, code) {
+  for (const t of ['rawKeyDown', 'keyUp']) page.call('Input.dispatchKeyEvent', { type: t, key, code: key, windowsVirtualKeyCode: code }).catch(() => {});
+  await pause(150);
+}
+
+before(async () => {
+  if (skip) return;
+  await new Promise((r) => { api.listen(0, '127.0.0.1', r); });
+  await openBrowser();
+});
+after(async () => {
+  await stop();
+  api.close();
+});
+beforeEach(async () => {
+  if (skip) return;
+  fresh();
+  Object.assign(page, { asked: [], answer: true, errors: [] });
+  await page.call('Page.navigate', { url: `http://127.0.0.1:${api.address().port}/xrnins/` });
+  await until(`${q('#songs')}?.rows.length === 3`, 'the songs');
+  page.asked = [];
+});
+
+const FIX = (table, title) => `#${table} button[aria-label='Fix "${title}"']`;
+const TITLE = 'tr.editing [name=title]';
+
+test('what is typed in a row being fixed stays while Find and the filters redraw the list', { skip }, async () => {
+  await click('[data-tab=songs]');
+  await click(FIX('songs', 'Low Tide'));
+  await type(TITLE, 'Low Tide (live)');
+  await type('#find', 'paper');
+  await until('document.querySelectorAll("#songs tr.rec").length === 1', 'Find');
+  assert.equal(await value(TITLE), 'Low Tide (live)', 'and the row is still on show');
+  await run(`${q('#song-genre')}.value = 'JPOP'; ${q('#song-genre')}.dispatchEvent(new Event('change'))`);
+  assert.equal(await value(TITLE), 'Low Tide (live)');
+  await click('tr.editing button.primary');
+  await until(`!${q('tr.editing')}`, 'the save');
+  assert.equal(db.songs[1].title, 'Low Tide (live)');
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a row with changes is asked about before another opens, Escape or a Dashboard song closes it', { skip }, async () => {
+  await click('[data-tab=holds]');
+  await click(FIX('holds', 'Tin Robot'));
+  await type('tr.editing textarea', 'the slow one');
+  page.answer = false;
+  await click(FIX('holds', 'Snow Day'));
+  assert.deepEqual(page.asked, ['Discard your changes?']);
+  assert.equal(await value(TITLE), 'Tin Robot');
+  await press('Escape', 27);
+  await until(`${q('tr.editing')}`, 'the row');
+  await click('[data-tab=artists]');
+  await run(`const row = document.querySelector('#artists tr.rec'); row.click(); row.click()`);
+  assert.equal(page.asked.length, 3);
+  assert.equal(await run(`${q('#tab-holds')}.hidden`), false, 'back at the row');
+  assert.equal(await value('tr.editing textarea'), 'the slow one');
+  // Let go, the other opens; one just looked at closes without a question.
+  page.answer = true;
+  await click(FIX('holds', 'Snow Day'));
+  assert.equal(page.asked.length, 4);
+  assert.equal(await value(TITLE), 'Snow Day');
+  await click(FIX('holds', 'Night Bus'));
+  await press('Escape', 27);
+  assert.equal(await run(`${q('tr.editing')}`), null);
+  assert.equal(page.asked.length, 4);
+  assert.deepEqual(page.errors, []);
+});
+
+test('a row with changes stays open when something else is saved or deleted, and is asked about on leaving', { skip }, async () => {
+  await click('[data-tab=holds]');
+  await click(FIX('holds', 'Night Bus'));
+  await type(TITLE, 'Night Bus Home');
+  await click(`#holds button[aria-label='Delete "Snow Day"']`);
+  await until('document.querySelectorAll("#holds tr.rec").length === 1', 'the deletion');
+  assert.equal(await value(TITLE), 'Night Bus Home');
+  await type('#add-hold [name=title]', 'Third Rail');
+  await run(`${q('#add-hold')}.requestSubmit()`);
+  await until('document.querySelectorAll("#holds tr.rec").length === 2', 'the new hold');
+  assert.equal(await value(TITLE), 'Night Bus Home');
+  page.asked = [];
+  await run('location.reload()');
+  for (let i = 0; i < 40 && !page.asked.length; i += 1) await pause(50);
+  assert.deepEqual(page.asked, ['leave?']);
+});
