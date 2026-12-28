@@ -73,7 +73,7 @@ async function openBrowser() {
     '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--disable-background-networking', '--disable-component-update', '--disable-sync',
     '--disable-gpu', '--window-size=1000,800', 'about:blank'], { stdio: 'ignore', env: { ...process.env, XDG_RUNTIME_DIR: profile, DBUS_SESSION_BUS_ADDRESS: 'disabled:' } });
   const gone = new Promise((r) => { proc.once('exit', r); });
-  stop = async () => { proc.kill('SIGKILL'); await gone; rmSync(profile, { recursive: true, force: true, maxRetries: 10 }); };
+  stop = async () => { proc.kill('SIGKILL'); await gone; await pause(300); rmSync(profile, { recursive: true, force: true, maxRetries: 10 }); };
   const port = join(profile, 'DevToolsActivePort');
   for (let i = 0; !existsSync(port) || !readFileSync(port, 'utf8').includes('\n'); i += 1) {
     if (i > 600) throw new Error("Chromium didn't start");
