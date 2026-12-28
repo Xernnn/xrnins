@@ -299,7 +299,9 @@ until 30 November 2026. Its files:
   Script), `twice` (another copy is polling with the same token), `nochat`, `badchat` (the chat
   in bot.json isn't a chat id, the number Telegram gives a chat, so it answers no one; said as soon
   as it starts), `otherchat` (a message came from a chat other than bot.json's, until bot.json's
-  own chat is heard from again), `unreachable`, `refused`. The playlist says `youtube: ok`, `quota`
+  own chat is heard from again), `unreachable`, `refused`. A connection lost or a busy answer is
+  tried again at once and said, here and on the page, only after five minutes of it, and then once
+  more when it's over (`bot: ok: back after 12 min`). The playlist says `youtube: ok`, `quota`
   (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `busy` (YouTube said it's busy;
   tried again in five minutes, then ten, doubling to an hour, and once an hour after 1,500 units
   of busy answers in a day), `unreachable` or `error`. Every update a bot ignores is logged
@@ -424,7 +426,7 @@ cd server && python3 -m unittest test_xrnins
 node --test test
 ```
 
-The first (190 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+The first (202 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
 as an earlier run left it; the second (22) check the page's own arithmetic (`web/model.js`: the

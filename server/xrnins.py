@@ -151,6 +151,8 @@ FAIL_WINDOW_S = 15 * 60
 SESSION_COOKIE = "xrn_session"
 SESSION_S = 30 * 86400
 POLL_S = 50  # how long Telegram holds a getUpdates open when nothing comes
+POLL_AGAIN_S = (0, 2, 5, 15, 30)  # after a poll that didn't get through: at once, then less and less often
+TROUBLE_S = 300  # how long polls go unanswered before the log and the page say so
 MAX_TITLE, MAX_ARTISTS, MAX_NOTE = 200, 300, 1000
 WEB_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -522,6 +524,7 @@ class Telegram:
 
     def __init__(self, token):
         self.token = token
+        self.lost = ""  # why the last poll that didn't reach Telegram didn't
 
     def call(self, method, payload=None, timeout=15):
         """Telegram's answer as a dict ({"ok": false, ...} on a refusal), or None if it couldn't be
@@ -558,7 +561,12 @@ class Telegram:
             said = f"{type(e).__name__}: {e}"
             for shown in {self.token, repr(self.token)[1:-1]} - {""}:
                 said = said.replace(shown, "<token>")
-            log(f"telegram {method}: {said}")
+            # A poll is the poller's to report, if it lasts: nothing is lost by it, as the next one
+            # brings what this one would have.
+            if method == "getUpdates":
+                self.lost = said
+            else:
+                log(f"telegram {method}: {said}")
             return None
         if not isinstance(answer, dict):
             answer = {"ok": False, "description": "not a JSON object"}
@@ -1330,26 +1338,54 @@ class Poller:
         self.offset_key = offset_key  # each bot keeps its own place in its own updates
         self.switch = switch  # the xrnins.py command that moves its messages here
         self.status = {"state": "starting", "since": now_ms(), "lastPoll": None, "error": ""}
+        self.clock = time.monotonic
+        self.trouble = None  # while polls don't get through: {"since", "tries", "said"}
         # A chat it can't answer is said once it starts, not first after a poll that worked.
         problem = bot.chat.problem()
         if problem:
             self.note(*problem)
 
-    def note(self, state, error=""):
+    def note(self, state, error="", back=""):
         if self.status["state"] != state or self.status["error"] != error:
             self.status = {**self.status, "state": state, "since": now_ms(), "error": error}
-            log(f"{self.name}: {state}{': ' + error if error else ''}")
+            log(": ".join(part for part in (self.name, state, error, back) if part))
+
+    def unanswered(self, state, error):
+        """A poll that didn't get through, or that Telegram was too busy for. About once an hour each
+        bot's connection is reset as it opens, and the next try works; so it is tried again at once,
+        and said, in the log and the status, only once it has lasted TROUBLE_S. Returns how long to
+        wait before the next try."""
+        now = self.clock()
+        if self.trouble is None:
+            self.trouble = {"since": now, "tries": 0, "said": False}
+        t = self.trouble
+        if not t["said"] and now - t["since"] >= TROUBLE_S:
+            t["said"] = True
+            self.note(state, error)
+        t["tries"] += 1
+        return POLL_AGAIN_S[min(t["tries"], len(POLL_AGAIN_S)) - 1]
+
+    def answered(self):
+        """Telegram answered: the trouble is over. "back after 12 min" if it had been said, else ""."""
+        t, self.trouble = self.trouble, None
+        return f"back after {round((self.clock() - t['since']) / 60)} min" if t and t["said"] else ""
 
     def once(self):
         """One getUpdates; returns how long to wait before the next."""
         offset = int_or(self.store.meta(self.offset_key), 0)
-        r = self.bot.tg.call("getUpdates", {"offset": offset, "timeout": POLL_S,
-                                            "allowed_updates": ["message", "callback_query"]}, timeout=POLL_S + 15)
+        # After one that failed, Telegram answers at once instead of holding it: that it's back is
+        # known then, not when a whole poll has gone by.
+        hold = 0 if self.trouble else POLL_S
+        r = self.bot.tg.call("getUpdates", {"offset": offset, "timeout": hold,
+                                            "allowed_updates": ["message", "callback_query"]}, timeout=hold + 15)
         if r is None:
-            self.note("unreachable", "Telegram didn't answer")
-            return 15
+            return self.unanswered("unreachable", f"Telegram didn't answer ({self.bot.tg.lost})")
+        code, said = r.get("error_code"), r.get("description", "")
+        if not r.get("ok") and isinstance(code, int) and (code == 429 or code >= 500):
+            wait = int_or((r.get("parameters") or {}).get("retry_after"), 0)
+            return max(wait, self.unanswered("refused", f"{code}: {said}"))
+        back = self.answered()
         if not r.get("ok"):
-            code, said = r.get("error_code"), r.get("description", "")
             # Telegram answers 409 both while a webhook is set and while another process polls with
             # the same token (a copy left running under PID 1 after its supervisor died); only its
             # description tells them apart, and webhook-off does nothing for the second.
@@ -1369,7 +1405,7 @@ class Poller:
                 self.store.set_meta(self.offset_key, uid + 1)
                 self.bot.handle(update)
         # After the updates, which may have come from another chat.
-        self.note(*self.bot.chat.state())
+        self.note(*self.bot.chat.state(), back=back)
         return 0
 
     def run(self):

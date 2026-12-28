@@ -38,6 +38,7 @@ class FakeTelegram:
         self.calls = []
         self.updates = []
         self.answers = {}  # method -> what Telegram says to it (None: it couldn't be reached)
+        self.lost = "ConnectionResetError: [Errno 104] Connection reset by peer"  # why a poll didn't reach it
 
     def call(self, method, payload=None, timeout=15):
         self.calls.append((method, payload or {}))
@@ -250,6 +251,18 @@ class TelegramAnswers(unittest.TestCase):
         # The poller notes it once per change; logging every 30 s retry would bury everything else.
         self.assertEqual(self.refusal("getUpdates")[1], [])
 
+    def test_a_poll_that_didnt_reach_telegram_is_left_to_the_poller_too(self):
+        # A connection reset as it opened, about once an hour for each bot, wrote a "telegram
+        # getUpdates: URLError" line that the next try made nothing of.
+        reset = x.urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
+        tg = x.Telegram("token")
+        with mock.patch.object(x.urllib.request, "urlopen", side_effect=reset), mock.patch.object(x, "log") as logged:
+            self.assertIsNone(tg.call("getUpdates", {}))
+            self.assertEqual(logged.call_args_list, [])
+            self.assertIn("Connection reset by peer", tg.lost)  # kept for the poller to say, if it lasts
+            self.assertIsNone(tg.call("sendMessage", {}))  # a reply that never went is said at once
+        self.assertIn("telegram sendMessage: URLError", logged.call_args_list[0].args[0])
+
     def test_an_answer_cut_short_is_no_answer(self):
         # A connection dropped part way through Telegram's answer raised http.client's
         # IncompleteRead, which isn't an OSError, so nothing caught it: a reply to a song ended as
@@ -270,7 +283,11 @@ class TelegramAnswers(unittest.TestCase):
         tg.base = "http://127.0.0.1:9"  # never reached: the URL is refused before anything connects
         with mock.patch.object(x, "log") as logged:
             poller = x.Poller(store, x.Bot(store, tg, CHAT))
-            self.assertEqual(poller.once(), 15)
+            at = [0.0]
+            poller.clock = lambda: at[0]
+            poller.once()
+            at[0] = 600.0
+            poller.once()
         said = json.dumps([c.args[0] for c in logged.call_args_list] + [poller.status])
         self.assertIn("InvalidURL", said)
         self.assertNotIn("abc def", said)
@@ -773,6 +790,96 @@ class Guarding(Base):
 
 
 class Polling(Base):
+    def watched(self, make=None):
+        """A poller on a clock of the test's own, after a poll that worked: (poller, clock, lines)."""
+        poller = make() if make else x.Poller(self.store, self.bot)
+        at = [1000.0]
+        poller.clock = lambda: at[0]
+        patch = mock.patch.object(x, "log")
+        logged = patch.start()
+        self.addCleanup(patch.stop)
+        poller.once()
+        lines = lambda: [c.args[0] for c in logged.call_args_list]  # noqa: E731
+        self.assertEqual(poller.status["state"], "ok")
+        return poller, at, lines
+
+    def test_a_lost_connection_the_next_try_mends_is_neither_said_nor_shown(self):
+        # 27 Dec 2026: about once an hour a poll's connection was reset as it opened, the next one
+        # worked, and each time the log said "bot: unreachable" and then "bot: ok" a minute later,
+        # with the page's banner saying so between them. The same for the covers bot.
+        covers = x.Covers(self.store, self.tg, CHAT, os.path.join(self.folder, "covers"), x.load_zone(x.COVER_ZONE))
+        for make in (None, lambda: x.covers_poller(self.store, covers)):
+            with self.subTest(make=make):
+                poller, at, lines = self.watched(make)
+                before = lines()
+                for answer in (None, {"ok": False, "error_code": 502, "description": "Bad Gateway"}):
+                    self.tg.updates = [answer]
+                    self.assertEqual(poller.once(), 0, "tried again at once")
+                    self.assertEqual(poller.status["state"], "ok")
+                    at[0] += 1
+                    self.assertEqual(poller.once(), 0)
+                    self.assertEqual(poller.status["state"], "ok")
+                    at[0] += 3600
+                self.assertEqual(lines(), before)
+
+    def test_trouble_that_lasts_is_said_once_and_once_when_its_over(self):
+        poller, at, lines = self.watched()
+        before = lines()
+        waits = []
+        end = at[0] + 1200
+        while at[0] < end:
+            # Out of reach, then a busy answer: one trouble, whatever each try says.
+            self.tg.updates = [None if len(waits) % 3 else {"ok": False, "error_code": 502, "description": "Bad Gateway"}]
+            waits.append(poller.once())
+            if at[0] < 1000 + 290:
+                self.assertEqual(poller.status["state"], "ok", "not before it has lasted five minutes")
+            at[0] += max(waits[-1], 1)
+        self.assertEqual(waits[0], 0)
+        self.assertEqual(waits, sorted(waits), "each wait no shorter than the one before")
+        self.assertLessEqual(max(waits), 30)
+        said = lines()[len(before):]
+        self.assertEqual(len(said), 1, said)
+        self.assertRegex(said[0], r"^bot: (unreachable|refused): ")
+        self.assertIn(poller.status["state"], ("unreachable", "refused"))
+        poller.once()
+        self.assertEqual(poller.status["state"], "ok")
+        said = lines()[len(before):]
+        self.assertEqual(said[1:], ["bot: ok: back after 20 min"])
+
+    def test_a_try_after_a_failure_doesnt_hold_so_its_known_at_once_that_its_back(self):
+        # The state said unreachable for the whole 50 s of the poll that was, by then, connected.
+        poller, at, lines = self.watched()
+        self.assertEqual(self.tg.sent("getUpdates")[-1]["timeout"], x.POLL_S)
+        self.tg.updates = [None]
+        poller.once()
+        poller.once()
+        self.assertEqual(self.tg.sent("getUpdates")[-1]["timeout"], 0)
+        poller.once()
+        self.assertEqual(self.tg.sent("getUpdates")[-1]["timeout"], x.POLL_S)
+
+    def test_a_message_waiting_through_the_trouble_is_handled_once(self):
+        poller, at, lines = self.watched()
+        self.store.set_meta("offset", 60)
+        self.tg.updates = [None, None, {"ok": True, "result": [
+            {"update_id": 60, "message": {"message_id": 1, "chat": {"id": 100}, "from": {"id": USER}, "text": "One\nA\nvpop"}}]}]
+        for _ in range(4):
+            poller.once()
+        self.assertEqual([p["offset"] for p in self.tg.sent("getUpdates")][-4:], [60, 60, 60, 61])
+        self.assertEqual(self.titles(), ["One"])
+
+    def test_a_refusal_that_wont_pass_is_said_at_once(self):
+        poller, at, lines = self.watched()
+        self.tg.updates = [{"ok": False, "error_code": 401, "description": "Unauthorized"}]
+        self.assertEqual(poller.once(), 300)
+        self.assertEqual(poller.status["state"], "refused")
+        self.assertEqual(lines()[-1], "bot: refused: 401: Unauthorized")
+
+    def test_a_poll_told_to_wait_waits_that_long(self):
+        poller, at, lines = self.watched()
+        self.tg.updates = [{"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 21",
+                            "parameters": {"retry_after": 21}}]
+        self.assertEqual(poller.once(), 21)
+
     def test_updates_are_handled_in_order_and_the_offset_kept(self):
         poller = x.Poller(self.store, self.bot)
         self.tg.updates = [{"ok": True, "result": [
