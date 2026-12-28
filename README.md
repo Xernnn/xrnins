@@ -259,8 +259,9 @@ The log says how it goes, on `youtube:` lines (`youtube: Day 307 is in the playl
   `device-tokens.json` beside the users file and revoked on its own. Only the owner's let in, and
   none can be traded for the cookie. A wrong one counts as a wrong password. One made for the
   service `xrnins` signs in.
-- Ten wrong passwords from one address within 15 minutes lock that address out (429) for the rest
-  of the window, and a right one clears only its own name's mistakes.
+- Ten different wrong passwords from one address within 15 minutes lock that address out (429) until
+  they age out, but for the devices already signed in there, and a right one clears only its own
+  name's mistakes.
 - Writes from another site's page are refused. Bodies over 64 KB, text past the field limits
   (title 200, artists 300, note 1,000), control characters and lone surrogates get a 400, and every
   change to a song or hold needs `If-Match` with the version it was read at (412 otherwise).

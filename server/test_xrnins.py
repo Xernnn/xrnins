@@ -2709,40 +2709,40 @@ class Page(unittest.TestCase):
         # A right login wiped the whole address's count: guesses at another name from the same
         # address started over with every login of the first.
         login, addr = x.Handler.app["login"], "203.0.113.80"
-        for _ in range(5):
-            self.assertEqual(401, self.guess_as("admin", "nope", addr))
-        for _ in range(4):
-            self.assertEqual(401, self.guess_as("owner", "nope", addr))
+        for i in range(5):
+            self.assertEqual(401, self.guess_as("admin", f"nope {i}", addr))
+        for i in range(4):
+            self.assertEqual(401, self.guess_as("owner", f"nope {i}", addr))
         login.cache.clear()
         self.assertEqual(200, self.guess_as("owner", "pw", addr))  # owner's four go, admin's five stay
-        for _ in range(x.FAIL_LIMIT - 5):
-            self.assertEqual(401, self.guess_as("admin", "nope", addr))
-        self.assertEqual(429, self.guess_as("admin", "nope", addr))
+        for i in range(x.FAIL_LIMIT - 5):
+            self.assertEqual(401, self.guess_as("admin", f"more {i}", addr))
+        self.assertEqual(429, self.guess_as("admin", "one more", addr))
 
     def test_a_password_already_found_right_clears_nothing(self):
         # A browser or script at the same address as a guesser cleared the guesser's count with
         # every request. A password the server already knows is right (its cache) is a session.
         addr = "203.0.113.81"
         self.assertEqual(200, self.guess_as("owner", "pw", addr))
-        for _ in range(x.FAIL_LIMIT - 1):
-            self.assertEqual(401, self.guess_as("owner", "nope", addr))
+        for i in range(x.FAIL_LIMIT - 1):
+            self.assertEqual(401, self.guess_as("owner", f"nope {i}", addr))
             self.assertEqual(200, self.guess_as("owner", "pw", addr))
         self.assertEqual(401, self.guess_as("owner", "nope", addr))
-        self.assertEqual(429, self.guess_as("owner", "nope", addr))
+        self.assertEqual(429, self.guess_as("owner", "one more", addr))
 
     def test_a_login_in_flight_is_not_a_wrong_guess(self):
         # Counted as wrong before it was checked, a right login being checked took a place: two
         # sign-ins at once, at an address with a few mistakes behind it, got a 429.
         login, addr = x.Handler.app["login"], "203.0.113.82"
-        real = login.check_basic
+        real = login.check_password
 
-        def slow(header):
+        def slow(*args):
             time.sleep(0.3)
-            return real(header)
+            return real(*args)
 
         with mock.patch.object(x, "FAIL_LIMIT", 3):
             self.assertEqual(401, self.guess_as("owner", "nope", addr))
-            self.assertEqual(401, self.guess_as("owner", "nope", addr))  # one place left
+            self.assertEqual(401, self.guess_as("owner", "nope 2", addr))  # one place left
             login.cache.clear()
             start = threading.Barrier(2)
 
@@ -2750,7 +2750,7 @@ class Page(unittest.TestCase):
                 start.wait()
                 return self.guess_as("owner", "pw", addr)
 
-            with mock.patch.object(login, "check_basic", slow), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            with mock.patch.object(login, "check_password", slow), concurrent.futures.ThreadPoolExecutor(2) as pool:
                 self.assertEqual([200, 200], list(pool.map(sign_in, range(2))))
 
     def test_an_ipv6_guesser_is_its_64_not_each_address_in_it(self):
@@ -2769,9 +2769,10 @@ class Page(unittest.TestCase):
         login = x.Handler.app["login"]
         long_ago = time.monotonic() - x.FAIL_WINDOW_S - 1
         for i in range(10001):
-            login.failures[f"198.51.{i // 256}.{i % 256}"] = [(long_ago, "owner")]
-        self.assertTrue(login.reserve_guess("203.0.113.90"))
-        login.settle_guess("203.0.113.90", "owner", False)
+            login.failures[f"198.51.{i // 256}.{i % 256}"] = {b"a login": (long_ago, "owner", ())}
+        key = login.login_key("owner", "nope")
+        self.assertEqual((None, "check"), login.reserve_guess("203.0.113.90", "owner", key))
+        login.settle_guess("203.0.113.90", "owner", False, key, ())
         self.assertEqual(list(login.failures), ["203.0.113.90"])
 
     def test_a_write_from_another_sites_page_is_refused(self):
@@ -2802,10 +2803,10 @@ class Page(unittest.TestCase):
         login = x.Handler.app["login"]
         who = base64.urlsafe_b64encode(user.encode()).decode().rstrip("=")
         body = f"{who}.{expires}"
-        return f"{body}.{login.mac(body, login.password_tag(user))}"
+        return f"{body}.{login.session_mac(body, login.password_tag(user))}"
 
     def as_page(self, cookie):
-        return {"Cookie": f"{x.SESSION_COOKIE}={cookie}", "X-Xrn-Client": "xrnins"}
+        return {"Cookie": f"xrn_session={cookie}", "X-Xrn-Client": "xrnins"}
 
     def shared_list(self):
         """signed-out.json beside the users file: what every server that takes the cookie reads."""
@@ -2856,7 +2857,7 @@ class Page(unittest.TestCase):
 
     def test_a_missing_or_broken_list_breaks_no_sign_in(self):
         gone, live = self.a_cookie(int(time.time()) + 8200), self.a_cookie(int(time.time()) + 8300)
-        x.Handler.app["login"].end_session(f"{x.SESSION_COOKIE}={gone}")
+        x.Handler.app["login"].end_session(f"xrn_session={gone}")
         self.write_list("{half a file")
         with mock.patch.object(sys, "stderr", io.StringIO()) as said:
             for _ in range(3):
@@ -2879,15 +2880,15 @@ class Page(unittest.TestCase):
         clock.time.return_value = 1_900_000_100.5
         with mock.patch.object(x, "time", clock):
             first = login.make_session("owner")
-            self.assertEqual(login.end_session(f"{x.SESSION_COOKIE}={first}"), "owner")
+            self.assertEqual(login.end_session(f"xrn_session={first}"), "owner")
             again = login.make_session("owner")
             self.assertEqual(int(again.split(".")[1]), int(first.split(".")[1]) + 1)
-            self.assertEqual(login.check_session(f"{x.SESSION_COOKIE}={again}"), "owner")
+            self.assertEqual(login.check_session(f"xrn_session={again}"), "owner")
             # Signed out by the hub instead, the next one is new again.
             self.write_list({**self.read_list(), self.hash_of(again): int(again.split(".")[1])})
             third = login.make_session("owner")
             self.assertNotIn(third, (first, again))
-            self.assertEqual(login.check_session(f"{x.SESSION_COOKIE}={third}"), "owner")
+            self.assertEqual(login.check_session(f"xrn_session={third}"), "owner")
 
     def test_servers_signing_out_at_once_keep_every_sign_out(self):
         # The servers share one file: written without a lock, of two signing out together, one
@@ -2898,7 +2899,7 @@ class Page(unittest.TestCase):
                   "import xrnins\n"
                   "out = xrnins.SignedOut(sys.argv[2])\n"
                   "while not os.path.exists(sys.argv[4]): time.sleep(0.001)\n"
-                  "for i in range(30): out.add(f'{sys.argv[3]}-{i}.4000000000.x')\n")
+                  "for i in range(30): out.add({f'{sys.argv[3]}-{i}': 4000000000})\n")
         here_dir = os.path.dirname(os.path.abspath(x.__file__))
         others = [subprocess.Popen([sys.executable, "-c", script, here_dir, self.shared_list(), f"server{n}", go])
                   for n in range(3)]
@@ -2907,7 +2908,7 @@ class Page(unittest.TestCase):
 
         def here(n):
             for i in range(30):
-                x.Handler.app["login"].signed_out.add(f"here{n}-{i}.4000000000.x")
+                x.Handler.app["login"].signed_out.add({f"here{n}-{i}": 4_000_000_000})
 
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             list(pool.map(here, range(2)))
@@ -2916,13 +2917,13 @@ class Page(unittest.TestCase):
         os.remove(go)
         listed = self.read_list()
         for who in ("server0", "server1", "server2", "here0", "here1"):
-            self.assertEqual(sum(self.hash_of(f"{who}-{i}.4000000000.x") in listed for i in range(30)), 30, who)
+            self.assertEqual(sum(f"{who}-{i}" in listed for i in range(30)), 30, who)
         self.write_list({k: v for k, v in listed.items() if v != 4_000_000_000})
 
     def test_a_sign_out_drops_the_ones_that_have_run_out(self):
         self.write_list({"a" * 64: int(time.time()) - 5, "b" * 64: int(time.time()) + 600})
         mine = self.a_cookie(int(time.time()) + 8400)
-        x.Handler.app["login"].end_session(f"{x.SESSION_COOKIE}={mine}")
+        x.Handler.app["login"].end_session(f"xrn_session={mine}")
         listed = self.read_list()
         self.assertNotIn("a" * 64, listed)
         self.assertIn("b" * 64, listed)
@@ -3063,7 +3064,8 @@ class Page(unittest.TestCase):
         wrong += [self.a_token()[0] for _ in range(x.FAIL_LIMIT)]  # ids that aren't there
         for guess in wrong[:x.FAIL_LIMIT]:  # each a new one, not one wrong login sent again
             self.assertEqual(401, self.bearer(guess, addr))
-        self.assertEqual(429, self.bearer(token, addr), "locked out, the right token too, as with a password")
+        self.assertEqual(429, self.bearer(self.a_token()[0], addr))
+        self.assertEqual(200, self.bearer(token, addr), "a right one is no guess, so a lockout doesn't refuse it")
         self.assertEqual(200, self.bearer(token, "198.18.7.4"))
 
     def test_a_token_signs_in_only_the_owner_here_as_the_password_does(self):
@@ -3105,8 +3107,8 @@ class Page(unittest.TestCase):
         with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as log:
             for doc in broken:
                 self.write_tokens(doc)
-                self.assertEqual(401, self.bearer(token, addr))
-                self.assertEqual(401, self.bearer(token, addr))
+                self.assertEqual(503, self.bearer(token, addr), "not a 401, at which a device drops its login")
+                self.assertEqual(503, self.bearer(token, addr))
                 self.assertEqual(200, self.with_password(addr))
         self.assertEqual(len(broken), log.getvalue().count("can't be read, so no device token signs in"),
                          "a line for each, not for each request")
@@ -3173,6 +3175,160 @@ class Page(unittest.TestCase):
         self.assertIn("/api/data", log.getvalue())
         for secret in (token[16:], wrong[16:]):
             self.assertNotIn(secret, log.getvalue())
+
+
+class SharedLoginTest(unittest.TestCase):
+    """The login every xrn server shares, in this program run as it is on the server: a process of
+    its own, over a users folder that other servers read too. What the block does in full is tested
+    beside its master (shared/test_xrn_login.py in the home-server repo)."""
+
+    BEFORE = "0051877"  # this server with a login of its own, as others beside it still have
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    DATA, SESSION = "/xrnins/api/data", "/xrnins/session"  # what needs a login, and where the page signs in
+    # The program as it is, but for the 2 s a wrong login waits for its answer.
+    RUN = ("import importlib.util, sys\n"
+           "sys.argv = sys.argv[1:]\n"
+           "spec = importlib.util.spec_from_file_location('a_server', sys.argv[0])\n"
+           "m = importlib.util.module_from_spec(spec)\n"
+           "spec.loader.exec_module(m)\n"
+           "m.FAIL_DELAY_S = 0\n"
+           "m.main()\n")
+
+    def setUp(self):
+        import bcrypt
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.running = {}  # port -> its process
+        self.write("users", "alex:" + bcrypt.hashpw(b"secret", bcrypt.gensalt(4)).decode() + "\n")
+        self.token, entry = self.a_token()
+        self.write("device-tokens.json", json.dumps({"tokens": [entry]}))
+        self.write("bot.json", "{}")  # no bot token: the page runs, the bot doesn't
+
+    def write(self, name, text):
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
+
+    @staticmethod
+    def a_token():
+        """(the headers a device sends with its token, the token's entry in device-tokens.json)."""
+        token_id, secret = os.urandom(4).hex(), base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        return {"Authorization": f"Bearer xrndev_{token_id}_{secret}"}, {
+            "id": token_id, "user": "alex", "device": "phone", "services": ["xrnins"],
+            "sha256": hashlib.sha256(secret.encode()).hexdigest()}
+
+    @staticmethod
+    def password(password="secret"):
+        return {"Authorization": "Basic " + base64.b64encode(f"alex:{password}".encode()).decode()}
+
+    def before(self):
+        """The program of BEFORE, or the test is skipped where that commit isn't at hand."""
+        got = subprocess.run(["git", "-C", os.path.dirname(self.HERE), "archive", self.BEFORE, "server"], capture_output=True)
+        if got.returncode:
+            self.skipTest(f"needs commit {self.BEFORE}, which a shallow clone leaves out")
+        subprocess.run(["tar", "-x", "-C", self.dir], input=got.stdout, check=True)
+        return os.path.join(self.dir, "server", "xrnins.py")
+
+    def start(self, program=os.path.join(HERE, "xrnins.py")):
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        log = os.path.join(self.dir, f"log.{port}")
+        with open(log, "w") as f:
+            p = subprocess.Popen([sys.executable, "-B", "-c", self.RUN, program, "--port", str(port),
+                                  "--data", os.path.join(self.dir, f"data.{port}"),
+                                  "--users", os.path.join(self.dir, "users"), "--config", os.path.join(self.dir, "bot.json")], stdout=f, stderr=f)
+        self.running[port] = p
+        self.addCleanup(self.stop, port)
+        for _ in range(600):
+            try:
+                socket.create_connection(("127.0.0.1", port), 1).close()
+                return port
+            except OSError:
+                if p.poll() is not None:
+                    break
+                time.sleep(0.05)
+        with open(log) as f:
+            self.fail(f"the server didn't start: {f.read()}")
+
+    def stop(self, port):
+        self.running[port].terminate()
+        self.running[port].wait(10)
+
+    def ask(self, port, way, addr="203.0.113.1", method="GET", path=DATA):
+        """(status, headers, body) for a request from [addr] with the headers of [way]."""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request(method, path, headers={"X-Forwarded-For": addr, **way})
+        res = conn.getresponse()
+        body = res.read()
+        conn.close()
+        return res.status, {k: v for k, v in res.getheaders() if k not in ("Date", "Retry-After")}, body
+
+    def status(self, port, way, addr="203.0.113.1"):
+        return self.ask(port, way, addr)[0]
+
+    def sign_in(self, port):
+        """What a browser sends once its page has signed in there."""
+        status, headers, _ = self.ask(port, {**self.password(), "X-Xrn-Client": "web"}, method="POST", path=self.SESSION)
+        self.assertEqual(200, status)
+        return {"Cookie": headers["Set-Cookie"].split(";")[0], "X-Xrn-Client": "web"}
+
+    def lock_out(self, port, addr, tries=10):
+        for i in range(tries):
+            self.assertEqual(401, self.status(port, self.password(f"wrong {i}"), addr))
+        self.assertEqual(429, self.status(port, self.password("wrong again"), addr))
+
+    def test_the_block_is_the_masters_unedited(self):
+        with open(os.path.join(self.HERE, "xrnins.py"), encoding="utf-8") as f:
+            blocks = re.findall(r"^# >>> xrn shared login, sha256 (\w+) >>>\n(.*?)^# <<< xrn shared login <<<$", f.read(), re.M | re.S)
+        self.assertEqual(1, len(blocks))
+        self.assertEqual(blocks[0][0], hashlib.sha256(blocks[0][1].encode()).hexdigest(),
+                         "The login block of xrnins.py was edited here. Every xrn server carries it: change "
+                         "shared/xrn_login.py in the home-server repo instead, and run its shared/login-sync.")
+
+    def test_a_login_counts_on_a_server_from_before_the_block_and_the_other_way_round(self):
+        # The servers share a host and its logins, and get the block one after another.
+        old, new = self.start(self.before()), self.start()
+        for made, other in ((old, new), (new, old)):
+            cookie = self.sign_in(made)
+            for way in (cookie, self.token, self.password()):
+                self.assertEqual([200, 200], [self.status(made, way), self.status(other, way)])
+            self.assertEqual(200, self.ask(other, cookie, method="DELETE", path=self.SESSION)[0])
+            self.assertEqual([401, 401], [self.status(made, cookie), self.status(other, cookie)])
+
+    def test_a_lockout_refuses_no_one_who_is_signed_in_already(self):
+        # One app with an old password had everything behind its address refused for 15 minutes.
+        port, home, away = self.start(), "203.0.113.1", "198.51.100.1"
+        self.assertEqual(200, self.status(port, self.password(), home))
+        cookie = self.sign_in(port)
+        for addr in (home, away):
+            self.lock_out(port, addr)
+            self.assertEqual([200, 200], [self.status(port, way, addr) for way in (self.token, cookie)])
+        self.assertEqual(200, self.status(port, self.password(), home), "known there")
+        right, wrong = self.ask(port, self.password(), away), self.ask(port, self.password("nope"), away)
+        self.assertEqual(429, right[0], "never sent from there, it is a guess like any other")
+        self.assertEqual(wrong, right)
+        self.assertEqual(429, self.status(port, self.a_token()[0], home), "and so is a wrong token")
+        self.assertEqual(200, self.status(port, self.password(), "198.51.100.2"))
+
+    def test_an_app_that_goes_on_sending_an_old_login_counts_once(self):
+        port, revoked = self.start(), self.a_token()[0]
+        for _ in range(20):
+            self.assertEqual([401, 401], [self.status(port, way) for way in (self.password("last year's"), revoked)])
+        self.lock_out(port, "203.0.113.1", 8)  # ten different ones are still ten
+
+    def test_a_restart_and_a_damaged_sign_out_list_sign_no_one_out(self):
+        port = self.start()
+        gone = self.sign_in(port)
+        self.ask(port, gone, method="DELETE", path=self.SESSION)
+        cookie = self.sign_in(port)
+        self.lock_out(port, "203.0.113.1")
+        self.stop(port)
+        port = self.start()
+        ways = (cookie, self.token, gone, self.password())
+        self.assertEqual([200, 200, 401, 200], [self.status(port, way) for way in ways])
+        self.write("signed-out.json", '{"half')
+        self.assertEqual([200, 200, 401, 200], [self.status(port, way) for way in ways])
 
 
 if __name__ == "__main__":
