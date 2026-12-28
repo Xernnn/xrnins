@@ -69,6 +69,7 @@ import argparse
 import base64
 import datetime
 import fcntl
+import functools
 import getpass
 import hashlib
 import hmac
@@ -189,7 +190,12 @@ def letter_number_or_space(c):
 def normalize_title(s):
     """Lower case, no accents (đ by hand: it has no decomposition), no (...) or [...], no feat/ft,
     letters and numbers only. Japanese and Korean stay letters, so their titles aren't emptied."""
-    s = unicodedata.normalize("NFD", str(s or "").lower())
+    return normalized(str(s or ""))
+
+
+@functools.lru_cache(maxsize=4096)  # a search or a duplicate check asks for every title in the list, and for its own each time
+def normalized(s):
+    s = unicodedata.normalize("NFD", s.lower())
     s = "".join(c for c in s if not unicodedata.category(c).startswith("M")).replace("\u0111", "d")
     s = re.sub(r"\(.*?\)|\[.*?\]", " ", s)
     s = re.sub(r"\b(feat|ft)\b\.?", " ", s, flags=re.ASCII)
@@ -211,19 +217,26 @@ def contains_words(hay, needle):
 
 
 def levenshtein(a, b):
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(a) + 1))
-    for i in range(1, len(b) + 1):
-        cur = [i] + [0] * len(a)
-        for j in range(1, len(a) + 1):
-            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (0 if b[i - 1] == a[j - 1] else 1))
-        prev = cur
-    return prev[len(a)]
+    """The edits between two strings, a whole column of the table at a time (Myers' algorithm, as
+    Hyyrö has it): a bit for each letter of the longer one says whether the count goes up or down
+    there. Cell by cell, a search went through some 300 cells for each song in the list."""
+    if len(a) < len(b):
+        a, b = b, a
+    if a == b or not b:
+        return len(a) - len(b)
+    at = {}  # letter -> the places it has in a
+    for i, c in enumerate(a):
+        at[c] = at.get(c, 0) | 1 << i
+    every, last = (1 << len(a)) - 1, 1 << (len(a) - 1)
+    up, down, edits = every, 0, len(a)
+    for c in b:
+        same = at.get(c, 0)
+        level = (((same & up) + up) ^ up) | same | down
+        right_up, right_down = down | ~(level | up), level & up
+        edits += 1 if right_up & last else -1 if right_down & last else 0
+        right_up, right_down = right_up << 1 | 1, right_down << 1
+        up, down = (right_down | ~(level | right_up)) & every, right_up & level & every
+    return edits
 
 
 def numbers_in(s):

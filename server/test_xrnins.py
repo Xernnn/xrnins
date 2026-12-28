@@ -13,6 +13,7 @@ import http.client
 import io
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -385,6 +386,38 @@ class Searching(Base):
         with mock.patch.object(x, "now_ms", return_value=x.now_ms() + (x.SEARCH_KEEP_S + 5) * 1000):
             self.tap(turn)
         self.assertIn("đã hết hạn", self.tg.last_text())
+
+    def test_a_second_search_reads_no_title_again(self):
+        # Each song's title and artists, and the words searched for, were folded again for every
+        # song at every search, page turn and duplicate check.
+        for n in range(20):
+            self.song(f"Mưa Đêm {n}", f"Ánh {n % 5}")
+        self.say("/search mưa đêm")
+        first = self.tg.last_text()
+        real = x.unicodedata.normalize
+        with mock.patch.object(x.unicodedata, "normalize", side_effect=real) as folded:
+            self.say("/search mưa đêm")
+        self.assertEqual(self.tg.last_text(), first)
+        self.assertEqual(folded.call_count, 0)
+
+    def test_the_edits_between_two_strings_are_counted_as_the_script_did(self):
+        def cell_by_cell(a, b):
+            row = list(range(len(a) + 1))
+            for i, y in enumerate(b, 1):
+                was, row[0] = row[0], i
+                for j, z in enumerate(a, 1):
+                    was, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, was + (y != z))
+            return row[-1]
+
+        rand = random.Random(5)
+        made = [("", ""), ("", "abc"), ("abc", ""), ("kitten", "sitting"), ("mua dem", "mua ngam dem")]
+        for letters, longest in (("ab", 8), ("abcde ", 25), ("夜さđăab", 90)):
+            for _ in range(150):
+                a = "".join(rand.choice(letters) for _ in range(rand.randint(0, longest)))
+                cut = rand.randint(0, len(a))
+                made.append((a, rand.choice((a[:cut] + rand.choice(letters) + a[cut + 1:], a[cut:] + a[:cut]))))
+        for a, b in made:
+            self.assertEqual(x.levenshtein(a, b), cell_by_cell(a, b), (a, b))
 
     def test_every_answer_fits_in_one_telegram_message(self):
         # Telegram refuses a message over 4,096 characters, and the chat hears nothing. The OnHold
