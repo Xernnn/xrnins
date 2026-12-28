@@ -3,7 +3,7 @@
 
 import {
   botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
-  secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
+  saveLabel, secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
 } from './model.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -28,7 +28,12 @@ async function api(path, { method = 'GET', body, tag, auth } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (tag !== undefined) headers['If-Match'] = `"${tag}"`;
   if (auth) headers.Authorization = auth;
-  const r = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+  let r;
+  try {
+    r = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(0, ''); // nothing answered
+  }
   if (r.status === 401 && !auth) { showSignin(); throw new Stop(); }
   const text = await r.text();
   let doc = null;
@@ -408,7 +413,7 @@ async function saveVideo(s, f) {
     await api(`api/youtube/${s.id}`, { method: 'POST', body });
     return true;
   } catch (err) {
-    if (!(err instanceof Stop)) alert(err.message);
+    if (!(err instanceof Stop)) alert(saveLabel(err));
     return false;
   }
 }
@@ -740,16 +745,20 @@ function stepHold(e, id) {
 }
 
 // Shown moved at once; the server's order comes back and is kept, unless another move has been made
-// since. If it refused, the list is read again.
+// since. If one didn't get through, the order goes back to what the server last had, and the list is
+// read again.
 let moves = 0;
+let settled = null; // that order, while a move is on its way
 async function moveHold(id, where, refocus = false) {
   if (!where) return;
   const mine = ++moves;
+  settled ??= data.holds;
   data.holds = movedHolds(data.holds, id, where);
   renderHolds();
   if (refocus) document.querySelector(`#holds tr[data-hold="${id}"] button.grip`)?.focus();
   try {
     const doc = await api(`api/holds/${id}/move`, { method: 'POST', body: where });
+    settled = mine === moves ? null : doc.holds;
     if (!drag && mine === moves) {
       data.holds = doc.holds;
       if (!open) renderHolds();
@@ -757,7 +766,12 @@ async function moveHold(id, where, refocus = false) {
     }
   } catch (err) {
     if (err instanceof Stop) return;
-    if (err.status !== 404) alert(err.message);
+    if (mine === moves) {
+      data.holds = settled ?? data.holds;
+      settled = null;
+      if (!drag) renderHolds();
+    }
+    if (err.status !== 404) alert(saveLabel(err));
     await load({ quiet: true });
   }
 }
@@ -799,7 +813,7 @@ async function send(path, opts, { table, id, record } = {}) {
     }
     if (err.status === 412) alert('Changed elsewhere');
     else if (err.status === 404) alert('Deleted elsewhere');
-    else { alert(err.message); return false; }
+    else { alert(saveLabel(err)); return false; }
   }
   if (table && openIn(table) === id) drop();
   await load();

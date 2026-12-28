@@ -431,7 +431,7 @@ node --test test/page.e2e.mjs
 The first (202 tests) drive both bots against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (26) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (27) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
 the bots' banner and the covers' runway, a pasted link, when the page loads again, the song an address
 names, and each song's video mark and link); the third drives the page itself in headless Chromium

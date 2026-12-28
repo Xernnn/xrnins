@@ -119,7 +119,7 @@ async function run(js) {
 }
 async function until(js, what) {
   for (let i = 0; i < 100; i += 1) {
-    if (await run(js)) return;
+    if (await run(js).catch(() => false)) return; // a page on its way out has nothing to say
     await pause(50);
   }
   throw new Error([`never: ${what}`, ...page.errors].join('; '));
@@ -213,8 +213,8 @@ test('a row with changes stays open when something else is saved or deleted, and
   await until('document.querySelectorAll("#holds tr.rec").length === 2', 'the new hold');
   assert.equal(await value(TITLE), 'Night Bus Home');
   page.asked = [];
-  await run('location.reload()');
-  for (let i = 0; i < 40 && !page.asked.length; i += 1) await pause(50);
+  await run('window.before = true; location.reload()');
+  await until('!window.before && document.readyState === "complete"', 'the page again');
   assert.deepEqual(page.asked, ['leave?']);
 });
 
@@ -234,4 +234,36 @@ test("a new song's genre is picked, never the list's first by default", { skip }
   // The next one starts without a genre too, as a new hold does.
   assert.equal(await value('#add-song [name=genre]'), '');
   assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('with the server away a save says so, and what was typed or moved is as it was', { skip }, async () => {
+  await click('[data-tab=songs]');
+  await type('#add-song [name=title]', 'Third Rail');
+  await type('#add-song [name=artists]', 'Ada');
+  await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+  down = 502;
+  await click('#add-song button');
+  for (let i = 0; i < 40 && !page.asked.length; i += 1) await pause(50);
+  assert.deepEqual(page.asked, ['Not saved. Check the connection.']);
+  assert.deepEqual([await value('#add-song [name=title]'), await value('#add-song [name=genre]')], ['Third Rail', 'USUK']);
+  // Nothing answering at all is the same to whoever typed it.
+  await click(FIX('songs', 'Low Tide'));
+  await type(TITLE, 'Low Tide (live)');
+  await page.call('Network.enable');
+  await page.call('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await click('tr.editing button.primary');
+  for (let i = 0; i < 40 && page.asked.length < 2; i += 1) await pause(50);
+  assert.equal(page.asked[1], 'Not saved. Check the connection.');
+  assert.equal(await value(TITLE), 'Low Tide (live)');
+  await press('Escape', 27);
+  // A hold moved goes back to its place, with nothing to read the list from.
+  await click('[data-tab=holds]');
+  const order = () => run('[...document.querySelectorAll("#holds tr[data-hold]")].map((r) => Number(r.dataset.hold))');
+  const up = `${q('#holds tr[data-hold="3"] button.grip')}.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))`;
+  await run(`${up}; ${up}`);
+  for (let i = 0; i < 40 && page.asked.length < 5; i += 1) await pause(50);
+  assert.equal(page.asked[4], 'Not saved. Check the connection.');
+  assert.deepEqual(await order(), [1, 2, 3]);
+  await page.call('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  assert.deepEqual(page.errors, []);
 });

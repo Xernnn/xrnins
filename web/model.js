@@ -119,6 +119,13 @@ export function failLabel(status) {
   return `Error ${status}`;
 }
 
+// What to say of a change the server didn't take: its own words where it has some. A server that's
+// away has none, whether nothing answers or the proxy in front of it does, with an empty 502.
+export function saveLabel({ status, message }) {
+  if (failLabel(status) === 'Server unreachable') return 'Not saved. Check the connection.';
+  return message || `Not saved: ${failLabel(status)}`;
+}
+
 // What the banner under the title bar says about the bot, from /api/status, or null when it's running.
 const BOT_WORDS = {
   webhook: 'Bot: messages still go to the Apps Script (run webhook-off)',
