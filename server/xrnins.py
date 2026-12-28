@@ -3345,9 +3345,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.route()
         if path == "/session":
-            # A device token can't become a cookie, which every page here would take for 30 days.
-            header = self.headers.get("Authorization")
-            if header and not header.startswith("Basic "):
+            # Only a password signs in: a cookie can't be stretched into a new one, and a device token
+            # can't become a cookie, which every page here would take for 30 days.
+            if not (self.headers.get("Authorization") or "").startswith("Basic "):
                 return self.send(401, "login required")
             user = self.owner()
             if not user:

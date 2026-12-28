@@ -2689,6 +2689,19 @@ class Page(unittest.TestCase):
         self.assertEqual(r.status, 401)
         c.close()
 
+    def test_a_cookie_cant_be_stretched_into_a_new_one(self):
+        # A copied cookie, sent to /session, came back as a new one good for 30 more days: again and
+        # again it never ran out, and signing out of the first left the new one signed in.
+        cookie = self.a_cookie(int(time.time()) + 8200)
+        self.assertEqual(200, self.call("GET", "/api/data", user=None, headers=self.as_page(cookie))[0], "it signs in")
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/xrnins/session", headers=self.as_page(cookie))
+        r = conn.getresponse()
+        r.read()
+        self.assertEqual(401, r.status)
+        self.assertIsNone(r.getheader("Set-Cookie"))
+
     def a_cookie(self, expires, user="owner"):
         """A sign-in cookie as make_session makes it, running out at [expires]: two made in the same
         second are the same cookie."""
