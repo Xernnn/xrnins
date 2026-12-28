@@ -7,6 +7,7 @@ import concurrent.futures
 import datetime
 import email.parser
 import email.policy
+import gzip
 import hashlib
 import html
 import http.client
@@ -2468,6 +2469,44 @@ class Page(unittest.TestCase):
             took.append(time.perf_counter() - start)
             self.assertEqual(r.status, 200)
         self.assertLess(min(took[1:]), 0.02, took)
+
+    def fetch(self, path, **headers):
+        """(status, the body as it came over the wire, the response) of the owner's GET."""
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
+        self.addCleanup(c.close)
+        c.request("GET", path, headers={"Authorization": "Basic " + base64.b64encode(b"owner:pw").decode(),
+                                        **{k.replace("_", "-"): v for k, v in headers.items()}})
+        r = c.getresponse()
+        return r.status, r.read(), r
+
+    def test_the_songs_arent_sent_again_until_something_changes(self):
+        # The page asks for them each time its window is shown: the whole list came every time, 107 KB
+        # with 330 songs, and all three tabs were drawn again.
+        self.store.add_song("One", "Alex Example", "VPOP", 1)
+        status, body, r = self.fetch("/api/data")
+        tag = r.getheader("ETag")
+        self.assertEqual(200, status)
+        self.assertTrue(tag)
+        status, again, r = self.fetch("/api/data", If_None_Match=tag)
+        self.assertEqual((304, b"", tag), (status, again, r.getheader("ETag")))
+        self.assertEqual("no-store", r.getheader("Cache-Control"), "the browser keeps no copy: the page has it")
+        self.store.add_hold("Two", "", "")
+        status, body, r = self.fetch("/api/data", If_None_Match=tag)
+        self.assertEqual((200, "Two"), (status, json.loads(body)["holds"][0]["title"]))
+        self.assertNotEqual(tag, r.getheader("ETag"))
+
+    def test_a_long_answer_is_packed_for_a_caller_that_takes_it(self):
+        for n in range(60):
+            self.store.add_song(f"Song {n}", "Alex Example", "VPOP", n + 1)
+        _, plain, r = self.fetch("/api/data")
+        self.assertIsNone(r.getheader("Content-Encoding"))
+        self.assertEqual("Accept-Encoding", r.getheader("Vary"))
+        _, packed, r = self.fetch("/api/data", Accept_Encoding="gzip, deflate, br")
+        self.assertEqual("gzip", r.getheader("Content-Encoding"))
+        self.assertEqual(plain, gzip.decompress(packed))
+        self.assertLess(len(packed), len(plain) / 4)
+        _, body, r = self.fetch("/health", Accept_Encoding="gzip")
+        self.assertEqual((b"ok", None), (body, r.getheader("Content-Encoding")), "not worth it for a short one")
 
     def test_every_answer_names_the_version(self):
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)

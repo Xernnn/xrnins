@@ -11,7 +11,8 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
                                     token can't)
     DELETE /session                 signs this browser out, and ends its cookie on every server
     GET    /api/data                every song and OnHold entry, the genres and their colours, and
-                                    each song's video once a playlist is set up
+                                    each song's video once a playlist is set up; with an ETag, and
+                                    304 for the If-None-Match that names it
     GET    /api/status              whether each bot is reaching Telegram, the last cover sent, the one
                                     due by now and the last there is, and how the YouTube playlist is
                                     doing
@@ -71,6 +72,7 @@ import datetime
 import fcntl
 import functools
 import getpass
+import gzip
 import hashlib
 import hmac
 import html
@@ -161,6 +163,8 @@ WEB_TYPES = {
     ".webmanifest": "application/manifest+json",
     ".woff2": "font/woff2",
 }
+# What send() gzips when the caller takes it. The font is packed already.
+PACKED = ("text/", "application/json", "application/manifest+json", "image/svg+xml")
 WEB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 BASE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -3223,6 +3227,10 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None, cache="no-store"):
         if isinstance(body, str):
             body = body.encode()
+        packs = ctype.startswith(PACKED)
+        if packs and len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            body = gzip.compress(body, 6)
+            headers = {**(headers or {}), "Content-Encoding": "gzip"}
         self.send_response(code)
         self.send_header("Cache-Control", cache)
         for k, v in BASE_HEADERS.items():
@@ -3230,6 +3238,8 @@ class Handler(BaseHTTPRequestHandler):
         if code != 304:
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if packs:
+                self.send_header("Vary", "Accept-Encoding")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         if self.headers.get("Transfer-Encoding") or (
@@ -3342,11 +3352,16 @@ class Handler(BaseHTTPRequestHandler):
                     status["youtube"] = self.app["youtube"].status
                 return self.send_json(status)
             keeper = self.app.get("youtube")
-            return self.send_json({"genres": GENRES, "colors": GENRE_COLORS, "nextDay": store.next_day(),
-                                   "songs": store.songs(), "holds": store.holds(),
-                                   "playlist": keeper.playlist if keeper else None,
-                                   "youtube": {str(sid): youtube_view(row) for sid, row in store.youtube().items()}
-                                   if keeper else {}})
+            body = json.dumps({"genres": GENRES, "colors": GENRE_COLORS, "nextDay": store.next_day(),
+                               "songs": store.songs(), "holds": store.holds(),
+                               "playlist": keeper.playlist if keeper else None,
+                               "youtube": {str(sid): youtube_view(row) for sid, row in store.youtube().items()}
+                               if keeper else {}}, ensure_ascii=False, separators=(",", ":")).encode()
+            # The page asks each time it's shown again, and there's seldom anything new.
+            tag = {"ETag": '"' + hashlib.sha256(body).hexdigest()[:16] + '"'}
+            if self.headers.get("If-None-Match") == tag["ETag"]:
+                return self.send(304, headers=tag)
+            return self.send(200, body, "application/json; charset=utf-8", tag)
         if path == "/api/video":
             if not self.owner():
                 return None

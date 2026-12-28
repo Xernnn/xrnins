@@ -12,6 +12,7 @@ const CLIENT = { 'X-Xrn-Client': 'xrnins' };
 const POINTER = matchMedia('(hover: hover) and (pointer: fine)');
 
 let data = null; // {genres, colors, nextDay, songs, holds, playlist, youtube}
+const kept = { tag: null }; // the ETag [data] came with, or null once it's been changed here
 let open = null; // the record being edited: "song:<id>", "hold:<id>" or "promote:<id>"
 let linked = null; // the id of the song a link opened, picked out until another row is clicked
 let lucky = null; // the id of the hold Random picked out, until another row is clicked
@@ -22,17 +23,21 @@ class ApiError extends Error {
   constructor(status, message, doc) { super(message); this.status = status; this.doc = doc; }
 }
 
-async function api(path, { method = 'GET', body, tag, auth } = {}) {
+// With [known] ({ tag }), null when the answer is still the one that tag came with.
+async function api(path, { method = 'GET', body, tag, auth, known } = {}) {
   const headers = { ...CLIENT };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (tag !== undefined) headers['If-Match'] = `"${tag}"`;
   if (auth) headers.Authorization = auth;
+  if (known && known.tag) headers['If-None-Match'] = known.tag;
   const r = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
   if (r.status === 401 && !auth) { showSignin(); throw new Stop(); }
+  if (known && r.status === 304) return null;
   const text = await r.text();
   let doc = null;
   try { doc = JSON.parse(text); } catch { /* plain text */ }
   if (!r.ok) throw new ApiError(r.status, doc && doc.error ? doc.error : text, doc);
+  if (known) known.tag = r.headers.get('ETag');
   return doc;
 }
 
@@ -194,11 +199,14 @@ let loading = false;
 let loadedAt = -Infinity;
 
 // [quiet]: a reload on its own (the page shown again), which leaves the songs on show if the server
-// can't be reached for a moment; a missing sign-in still asks for one.
+// can't be reached for a moment; a missing sign-in still asks for one. When nothing has changed since
+// the last load the songs aren't sent again, and a quiet one leaves the page as it is.
 async function load({ quiet = false } = {}) {
   loading = true;
+  let fresh = null;
   try {
-    data = await api('api/data');
+    fresh = await api('api/data', { known: kept });
+    if (fresh) data = fresh;
   } catch (err) {
     if (!(err instanceof Stop) && !quiet) showFailure(err);
     return;
@@ -227,7 +235,7 @@ async function load({ quiet = false } = {}) {
     playlist.href = `https://www.youtube.com/playlist?list=${encodeURIComponent(data.playlist)}`;
     playlist.textContent = playlistCount(data);
   }
-  render();
+  if (fresh || !quiet) render();
   followLink();
   api('api/status').then(showBot).catch(() => {});
 }
@@ -702,6 +710,7 @@ async function moveHold(id, where, refocus = false) {
   if (!where) return;
   const mine = ++moves;
   data.holds = movedHolds(data.holds, id, where);
+  kept.tag = null; // if the server refuses it, the order it has is what's needed
   renderHolds();
   if (refocus) document.querySelector(`#holds tr[data-hold="${id}"] button.grip`)?.focus();
   try {
