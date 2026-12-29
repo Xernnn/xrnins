@@ -7,12 +7,14 @@ import concurrent.futures
 import datetime
 import email.parser
 import email.policy
+import gzip
 import hashlib
 import html
 import http.client
 import io
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -272,6 +274,17 @@ class TelegramAnswers(unittest.TestCase):
         self.assertEqual([c.args[0] for c in logged.call_args_list],
                          ["telegram sendMessage: IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)"])
 
+    def test_a_refusal_cut_short_is_still_a_refusal(self):
+        # The connection dropping while a 502's page was read raised out of the call: the song had
+        # been added, and the chat got "❌ CRASH LOG" in place of its Undo button.
+        for cut in (ConnectionResetError(104, "Connection reset by peer"), TimeoutError("timed out"),
+                    http.client.IncompleteRead(b"<html>", 90)):
+            err = x.urllib.error.HTTPError("https://api.telegram.org/", 502, "Bad Gateway", {}, None)
+            err.read = mock.Mock(side_effect=cut)
+            with mock.patch.object(x.urllib.request, "urlopen", side_effect=err), mock.patch.object(x, "log"):
+                answer = x.Telegram("123:abc").call("sendMessage", {"chat_id": 1, "text": "hi"})
+            self.assertEqual((answer["ok"], answer["error_code"]), (False, 502), cut)
+
     def test_the_token_never_reaches_the_log_or_the_status(self):
         # http.client refuses a URL with a space in it and says the URL in its refusal, token and
         # all; the poller wrote that to the log and to /api/status, which the page shows.
@@ -402,6 +415,38 @@ class Searching(Base):
         with mock.patch.object(x, "now_ms", return_value=x.now_ms() + (x.SEARCH_KEEP_S + 5) * 1000):
             self.tap(turn)
         self.assertIn("đã hết hạn", self.tg.last_text())
+
+    def test_a_second_search_reads_no_title_again(self):
+        # Each song's title and artists, and the words searched for, were folded again for every
+        # song at every search, page turn and duplicate check.
+        for n in range(20):
+            self.song(f"Mưa Đêm {n}", f"Ánh {n % 5}")
+        self.say("/search mưa đêm")
+        first = self.tg.last_text()
+        real = x.unicodedata.normalize
+        with mock.patch.object(x.unicodedata, "normalize", side_effect=real) as folded:
+            self.say("/search mưa đêm")
+        self.assertEqual(self.tg.last_text(), first)
+        self.assertEqual(folded.call_count, 0)
+
+    def test_the_edits_between_two_strings_are_counted_as_the_script_did(self):
+        def cell_by_cell(a, b):
+            row = list(range(len(a) + 1))
+            for i, y in enumerate(b, 1):
+                was, row[0] = row[0], i
+                for j, z in enumerate(a, 1):
+                    was, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, was + (y != z))
+            return row[-1]
+
+        rand = random.Random(5)
+        made = [("", ""), ("", "abc"), ("abc", ""), ("kitten", "sitting"), ("mua dem", "mua ngam dem")]
+        for letters, longest in (("ab", 8), ("abcde ", 25), ("夜さđăab", 90)):
+            for _ in range(150):
+                a = "".join(rand.choice(letters) for _ in range(rand.randint(0, longest)))
+                cut = rand.randint(0, len(a))
+                made.append((a, rand.choice((a[:cut] + rand.choice(letters) + a[cut + 1:], a[cut:] + a[:cut]))))
+        for a, b in made:
+            self.assertEqual(x.levenshtein(a, b), cell_by_cell(a, b), (a, b))
 
     def test_every_answer_fits_in_one_telegram_message(self):
         # Telegram refuses a message over 4,096 characters, and the chat hears nothing. The OnHold
@@ -2333,6 +2378,20 @@ class GoogleAnswers(unittest.TestCase):
         self.assertEqual(doc["error"]["message"], "IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)")
         self.assertEqual(keeper.status["state"], "unreachable")
 
+    def test_a_refusal_cut_short_keeps_its_code(self):
+        # The connection dropping while a 503's body was read raised out of http_json, past the
+        # keeper's own handling of a change that may have been made: the playlist wasn't read again,
+        # and a video that had gone in went in a second time.
+        err = x.urllib.error.HTTPError(x.YT_API, 503, "Service Unavailable", {}, None)
+        err.read = mock.Mock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
+        with mock.patch.object(x.urllib.request, "urlopen", side_effect=err):
+            self.assertEqual(x.http_json("POST", x.YT_API, body={}), (503, {}))
+        api = x.YouTubeApi("id", "secret", "refresh")
+        api.access, api.expires = "token", time.monotonic() + 3000
+        with mock.patch.object(x.urllib.request, "urlopen", side_effect=err), self.assertRaises(x.YouTubeError) as said:
+            api.request("POST", "playlistItems", body={})
+        self.assertTrue(said.exception.maybe_made)
+
 
 class YouTubeSigningIn(unittest.TestCase):
     def setUp(self):
@@ -2518,6 +2577,44 @@ class Page(unittest.TestCase):
             self.assertEqual(r.status, 200)
         self.assertLess(min(took[1:]), 0.02, took)
 
+    def fetch(self, path, **headers):
+        """(status, the body as it came over the wire, the response) of the owner's GET."""
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
+        self.addCleanup(c.close)
+        c.request("GET", path, headers={"Authorization": "Basic " + base64.b64encode(b"owner:pw").decode(),
+                                        **{k.replace("_", "-"): v for k, v in headers.items()}})
+        r = c.getresponse()
+        return r.status, r.read(), r
+
+    def test_the_songs_arent_sent_again_until_something_changes(self):
+        # The page asks for them each time its window is shown: the whole list came every time, 107 KB
+        # with 330 songs, and all three tabs were drawn again.
+        self.store.add_song("One", "Alex Example", "VPOP", 1)
+        status, body, r = self.fetch("/api/data")
+        tag = r.getheader("ETag")
+        self.assertEqual(200, status)
+        self.assertTrue(tag)
+        status, again, r = self.fetch("/api/data", If_None_Match=tag)
+        self.assertEqual((304, b"", tag), (status, again, r.getheader("ETag")))
+        self.assertEqual("no-store", r.getheader("Cache-Control"), "the browser keeps no copy: the page has it")
+        self.store.add_hold("Two", "", "")
+        status, body, r = self.fetch("/api/data", If_None_Match=tag)
+        self.assertEqual((200, "Two"), (status, json.loads(body)["holds"][0]["title"]))
+        self.assertNotEqual(tag, r.getheader("ETag"))
+
+    def test_a_long_answer_is_packed_for_a_caller_that_takes_it(self):
+        for n in range(60):
+            self.store.add_song(f"Song {n}", "Alex Example", "VPOP", n + 1)
+        _, plain, r = self.fetch("/api/data")
+        self.assertIsNone(r.getheader("Content-Encoding"))
+        self.assertEqual("Accept-Encoding", r.getheader("Vary"))
+        _, packed, r = self.fetch("/api/data", Accept_Encoding="gzip, deflate, br")
+        self.assertEqual("gzip", r.getheader("Content-Encoding"))
+        self.assertEqual(plain, gzip.decompress(packed))
+        self.assertLess(len(packed), len(plain) / 4)
+        _, body, r = self.fetch("/health", Accept_Encoding="gzip")
+        self.assertEqual((b"ok", None), (body, r.getheader("Content-Encoding")), "not worth it for a short one")
+
     def test_every_answer_names_the_version(self):
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
         c.request("GET", "/health")
@@ -2607,6 +2704,27 @@ class Page(unittest.TestCase):
         self.assertNotIn("Traceback", log)
         self.assertIn("connection dropped: ConnectionResetError", log)
         self.assertEqual(self.store.holds(), [])
+
+    def test_a_body_sent_in_chunks_is_never_taken_for_the_next_request(self):
+        # Its length isn't in Content-Length, so it was left unread on a connection kept open: its
+        # bytes were read as a second request, and the answer to them went to whoever used the
+        # connection next, which behind the proxy can be another caller.
+        import socket
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as log:
+            with socket.create_connection(("127.0.0.1", self.srv.server_address[1]), timeout=10) as s:
+                s.sendall(b"POST /xrnins/session HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                          b"5\r\nhello\r\n0\r\n\r\n")
+                got = b""
+                try:
+                    while chunk := s.recv(4096):
+                        got += chunk
+                except ConnectionResetError:  # closed with the body still unread
+                    pass
+            time.sleep(0.05)
+        self.assertEqual(1, got.count(b"HTTP/1.1 "), got)
+        self.assertRegex(got, rb"^HTTP/1\.1 401 ")
+        self.assertIn(b"Connection: close", got)
+        self.assertNotIn("Bad request syntax", log.getvalue())
 
     def idle_after(self, ask):
         """A kept-alive connection left idle past the handler's timeout, after one request if [ask]."""
@@ -2796,6 +2914,19 @@ class Page(unittest.TestCase):
         r.read()
         self.assertEqual(r.status, 401)
         c.close()
+
+    def test_a_cookie_cant_be_stretched_into_a_new_one(self):
+        # A copied cookie, sent to /session, came back as a new one good for 30 more days: again and
+        # again it never ran out, and signing out of the first left the new one signed in.
+        cookie = self.a_cookie(int(time.time()) + 8200)
+        self.assertEqual(200, self.call("GET", "/api/data", user=None, headers=self.as_page(cookie))[0], "it signs in")
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/xrnins/session", headers=self.as_page(cookie))
+        r = conn.getresponse()
+        r.read()
+        self.assertEqual(401, r.status)
+        self.assertIsNone(r.getheader("Set-Cookie"))
 
     def a_cookie(self, expires, user="owner"):
         """A sign-in cookie as make_session makes it, running out at [expires]: two made in the same

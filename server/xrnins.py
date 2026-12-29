@@ -11,7 +11,8 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
                                     token can't)
     DELETE /session                 signs this browser out, and ends its cookie on every server
     GET    /api/data                every song and OnHold entry, the genres and their colours, and
-                                    each song's video once a playlist is set up
+                                    each song's video once a playlist is set up; with an ETag, and
+                                    304 for the If-None-Match that names it
     GET    /api/status              whether each bot is reaching Telegram, the last cover sent, the one
                                     due by now and the last there is, and how the YouTube playlist is
                                     doing
@@ -68,7 +69,9 @@ then carries each song's video, and /api/status how the playlist is doing.
 import argparse
 import base64
 import datetime
+import functools
 import getpass
+import gzip
 import hashlib
 import html
 import http.client
@@ -91,7 +94,7 @@ from xml.etree import ElementTree
 
 # The program's version: the README says it, `--version` prints it, and every answer's Server header
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 
 # ---- what the bot knows (as in code.gs) --------------------------------------------------------
 
@@ -153,6 +156,8 @@ WEB_TYPES = {
     ".webmanifest": "application/manifest+json",
     ".woff2": "font/woff2",
 }
+# What send() gzips when the caller takes it. The font is packed already.
+PACKED = ("text/", "application/json", "application/manifest+json", "image/svg+xml")
 WEB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 BASE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -182,7 +187,12 @@ def letter_number_or_space(c):
 def normalize_title(s):
     """Lower case, no accents (đ by hand: it has no decomposition), no (...) or [...], no feat/ft,
     letters and numbers only. Japanese and Korean stay letters, so their titles aren't emptied."""
-    s = unicodedata.normalize("NFD", str(s or "").lower())
+    return normalized(str(s or ""))
+
+
+@functools.lru_cache(maxsize=4096)  # a search or a duplicate check asks for every title in the list, and for its own each time
+def normalized(s):
+    s = unicodedata.normalize("NFD", s.lower())
     s = "".join(c for c in s if not unicodedata.category(c).startswith("M")).replace("\u0111", "d")
     s = re.sub(r"\(.*?\)|\[.*?\]", " ", s)
     s = re.sub(r"\b(feat|ft)\b\.?", " ", s, flags=re.ASCII)
@@ -204,19 +214,26 @@ def contains_words(hay, needle):
 
 
 def levenshtein(a, b):
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(a) + 1))
-    for i in range(1, len(b) + 1):
-        cur = [i] + [0] * len(a)
-        for j in range(1, len(a) + 1):
-            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (0 if b[i - 1] == a[j - 1] else 1))
-        prev = cur
-    return prev[len(a)]
+    """The edits between two strings, a whole column of the table at a time (Myers' algorithm, as
+    Hyyrö has it): a bit for each letter of the longer one says whether the count goes up or down
+    there. Cell by cell, a search went through some 300 cells for each song in the list."""
+    if len(a) < len(b):
+        a, b = b, a
+    if a == b or not b:
+        return len(a) - len(b)
+    at = {}  # letter -> the places it has in a
+    for i, c in enumerate(a):
+        at[c] = at.get(c, 0) | 1 << i
+    every, last = (1 << len(a)) - 1, 1 << (len(a) - 1)
+    up, down, edits = every, 0, len(a)
+    for c in b:
+        same = at.get(c, 0)
+        level = (((same & up) + up) ^ up) | same | down
+        right_up, right_down = down | ~(level | up), level & up
+        edits += 1 if right_up & last else -1 if right_down & last else 0
+        right_up, right_down = right_up << 1 | 1, right_down << 1
+        up, down = (right_down | ~(level | right_up)) & every, right_up & level & every
+    return edits
 
 
 def numbers_in(s):
@@ -544,7 +561,7 @@ class Telegram:
         except urllib.error.HTTPError as e:
             try:
                 answer = json.loads(e.read())
-            except ValueError:
+            except (ValueError, OSError, http.client.HTTPException):  # not JSON, or cut short: its code still says what it was
                 answer = {"ok": False, "error_code": e.code, "description": str(e)}
         except (OSError, ValueError, http.client.HTTPException) as e:
             # HTTPException: an answer cut short (IncompleteRead), which isn't an OSError, or a token
@@ -1899,7 +1916,11 @@ def http_json(method, url, form=None, body=None, headers=None, timeout=30):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
+        status = e.code
+        try:
+            raw = e.read()
+        except (OSError, http.client.HTTPException):  # cut short: its code still says what it was
+            raw = b""
     except (OSError, http.client.HTTPException) as e:  # HTTPException: an answer cut short, for one
         return 0, {"error": {"message": f"{type(e).__name__}: {e}"}}
     try:
@@ -3468,6 +3489,10 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body=b"", ctype="text/plain; charset=utf-8", headers=None, cache="no-store"):
         if isinstance(body, str):
             body = body.encode()
+        packs = ctype.startswith(PACKED)
+        if packs and len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            body = gzip.compress(body, 6)
+            headers = {**(headers or {}), "Content-Encoding": "gzip"}
         self.send_response(code)
         self.send_header("Cache-Control", cache)
         for k, v in BASE_HEADERS.items():
@@ -3475,9 +3500,14 @@ class Handler(BaseHTTPRequestHandler):
         if code != 304:
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if packs:
+                self.send_header("Vary", "Accept-Encoding")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
-        if self.headers.get("Content-Length") not in (None, "0") and not self.body_read:
+        if self.headers.get("Transfer-Encoding") or (
+                self.headers.get("Content-Length") not in (None, "0") and not self.body_read):
+            # Refused before reading it, or sent chunked, which body() never reads: left in the
+            # pipe, it would pass for the next request.
             self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD" and code != 304:
@@ -3551,11 +3581,16 @@ class Handler(BaseHTTPRequestHandler):
                     status["youtube"] = self.app["youtube"].status
                 return self.send_json(status)
             keeper = self.app.get("youtube")
-            return self.send_json({"genres": GENRES, "colors": GENRE_COLORS, "nextDay": store.next_day(),
-                                   "songs": store.songs(), "holds": store.holds(),
-                                   "playlist": keeper.playlist if keeper else None,
-                                   "youtube": {str(sid): youtube_view(row) for sid, row in store.youtube().items()}
-                                   if keeper else {}})
+            body = json.dumps({"genres": GENRES, "colors": GENRE_COLORS, "nextDay": store.next_day(),
+                               "songs": store.songs(), "holds": store.holds(),
+                               "playlist": keeper.playlist if keeper else None,
+                               "youtube": {str(sid): youtube_view(row) for sid, row in store.youtube().items()}
+                               if keeper else {}}, ensure_ascii=False, separators=(",", ":")).encode()
+            # The page asks each time it's shown again, and there's seldom anything new.
+            tag = {"ETag": '"' + hashlib.sha256(body).hexdigest()[:16] + '"'}
+            if self.headers.get("If-None-Match") == tag["ETag"]:
+                return self.send(304, headers=tag)
+            return self.send(200, body, "application/json; charset=utf-8", tag)
         if path == "/api/video":
             if not self.owner():
                 return None
@@ -3574,9 +3609,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.route()
         if path == "/session":
-            # A device token can't become a cookie, which every page here would take for 30 days.
-            header = self.headers.get("Authorization")
-            if header and not header.startswith("Basic "):
+            # Only a password signs in: a cookie can't be stretched into a new one, and a device token
+            # can't become a cookie, which every page here would take for 30 days.
+            if not (self.headers.get("Authorization") or "").startswith("Basic "):
                 return self.send(401, "login required")
             user = self.owner()
             if not user:
