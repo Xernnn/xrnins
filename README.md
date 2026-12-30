@@ -65,6 +65,8 @@ song is still on hold it's named beside it, with "Take off hold".
 One click on a row only picks it out, so reading down a list doesn't open a form in it. **Find**,
 at the top right (or `/`, or Ctrl+F), narrows whichever tab is shown: the Dashboard's artists and
 its counts, Songs by title or artist, and OnHold by title, artist or note, whatever the accents.
+Words found in nothing there bring up what's like them, the closest first: a slip ("papr lantrens"),
+a day ("day 26") or a genre's name however it's written ("us-uk", "voca").
 Escape puts a row being fixed back as it was.
 `#song/<id>` in the address, which xrnhub's search opens a song with, shows that song picked out in
 Songs, without opening it to be fixed.
@@ -230,6 +232,7 @@ The API, for completeness (all JSON):
 | `POST /session`, `DELETE /session` | sign in with Basic auth and get the cookie; sign out |
 | `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day, and each song's video once a playlist is set up |
 | `GET /api/status` | whether the Daily Story Bot is reaching Telegram, the last cover sent (`sent`), the one due by now (`due`) and the last there is (`last`), and how the YouTube playlist is doing |
+| `GET /api/search?find=<words>` | what the words are like, for Find: `{songs: {<id>: 0.93}, holds: {...}}`, 1 being the same; a slip, "day 26" or a genre's name; at most 100 characters |
 | `GET /api/video?link=<link>` | a YouTube link's video: `{video, name, channel, title, artists}`, the title and artists read from its name and channel; 404 when YouTube has no such video |
 | `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?, check?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start; with `check: true`, a song that looks like one already there isn't added but answered 409 with that one, `{like: {...}}`. The answer is the song, with `held`, the ids of the holds that look like it |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
@@ -366,10 +369,10 @@ node --test test
 node --test test/page.e2e.mjs
 ```
 
-The first (186 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
+The first (188 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (25) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (26) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
 the bot's banner and the covers' runway, a pasted link, when the page loads again, the song an address
 names, and each song's video mark and link); the third drives the page itself in headless Chromium

@@ -255,7 +255,10 @@ async function load({ quiet = false } = {}) {
   let fresh = null;
   try {
     fresh = await api('api/data', { known: kept });
-    if (fresh) data = fresh;
+    if (fresh) {
+      data = fresh;
+      nearAsked = null;
+    }
   } catch (err) {
     if (!(err instanceof Stop) && !quiet) showFailure(err);
     return;
@@ -305,6 +308,7 @@ function render() {
   renderSongs();
   renderHolds();
   renderAdded();
+  if (findWords('songs').near) lookNear(); // the songs may have changed
 }
 
 // ---- the song just added ----------------------------------------------------------------------------
@@ -379,7 +383,8 @@ async function undoAdded() {
 function renderArtists() {
   stale.delete('artists');
   const genre = $('#artist-genre').value || 'ALL';
-  const board = dashboard(data, { genre, oldest: $('#artist-sort').value === 'old', words: $('#find').value });
+  const board = dashboard(data, { genre, oldest: $('#artist-sort').value === 'old', ...findWords('songs') });
+  if (!board.songs) lookNear();
 
   // Each artist is a row group, as in the sheet: their name and count, then their songs, each title
   // filled with its genre's colour. A song double-clicked opens in Songs to be fixed.
@@ -437,12 +442,14 @@ $('#artist-sort').addEventListener('change', renderArtists);
 // ---- Songs ----------------------------------------------------------------------------------------
 
 function songFilters() {
-  return { words: $('#find').value, genre: $('#song-genre').value || 'ALL', oldest: $('#song-sort').value === 'old' };
+  return { ...findWords('songs'), genre: $('#song-genre').value || 'ALL', oldest: $('#song-sort').value === 'old' };
 }
 
 function renderSongs() {
   stale.delete('songs');
-  const rows = songList(data, { ...songFilters(), keep: openIn('songs') });
+  const keep = openIn('songs');
+  const rows = songList(data, { ...songFilters(), keep });
+  if (rows.every((s) => s.id === keep)) lookNear();
   $('#song-count').textContent = rows.length === data.songs.length ? `${rows.length} songs` : `${rows.length} of ${data.songs.length} songs`;
   $('#songs').replaceChildren(...(rows.length
     ? rows.map((s) => (open === `song:${s.id}` ? editor(open, () => songForm(s)) : songRow(s)))
@@ -529,13 +536,33 @@ const RENDER = { artists: () => renderArtists(), songs: () => renderSongs(), hol
 let findTimer = 0;
 $('#find').addEventListener('input', () => {
   clearTimeout(findTimer);
-  findTimer = setTimeout(() => {
-    if (!data) return;
-    const shown = document.querySelector('[role=tab][aria-selected=true]')?.dataset.tab || 'artists';
-    for (const name of Object.keys(RENDER)) if (name !== shown) stale.add(name);
-    RENDER[shown]();
-  }, 100);
+  findTimer = setTimeout(redraw, 100);
 });
+function redraw() {
+  if (!data) return;
+  const shown = document.querySelector('[role=tab][aria-selected=true]')?.dataset.tab || 'artists';
+  for (const name of Object.keys(RENDER)) if (name !== shown) stale.add(name);
+  RENDER[shown]();
+}
+
+// Words found in nothing on the tab shown are looked up on the server, which knows a slip from another
+// song, "day 26" and a genre's name; asked once for the same words and songs.
+let near = null; // { words, songs, holds }, the last two { id: how like }
+let nearAsked = null; // the words asked about since the songs were last read
+function findWords(table) {
+  const words = $('#find').value.trim();
+  return { words, near: near && near.words === words ? near[table] : null };
+}
+async function lookNear() {
+  const { words } = findWords('songs');
+  if (!words || nearAsked === words) return;
+  nearAsked = words;
+  // Out of reach, or a server from before: nothing's found, as without it.
+  const found = await api(`api/search?find=${encodeURIComponent(words)}`).catch(() => null);
+  if (!found || nearAsked !== words) return;
+  near = { words, songs: found.songs, holds: found.holds };
+  redraw();
+}
 // / or Ctrl+F goes to it, as in a sheet, unless something else is being typed into.
 document.addEventListener('keydown', (e) => {
   if ($('#app').hidden) return;
@@ -628,13 +655,15 @@ $('#add-song').addEventListener('submit', (e) => {
 // ---- OnHold ---------------------------------------------------------------------------------------
 
 function holdFilters() {
-  return { words: $('#find').value, genre: $('#hold-genre').value || 'ALL' };
+  return { ...findWords('holds'), genre: $('#hold-genre').value || 'ALL' };
 }
 
 function renderHolds() {
   stale.delete('holds');
   const n = data.holds.length;
-  const rows = holdList(data, { ...holdFilters(), keep: openIn('holds') });
+  const keep = openIn('holds');
+  const rows = holdList(data, { ...holdFilters(), keep });
+  if (rows.every((h) => h.id === keep)) lookNear();
   const total = n === 1 ? '1 song on hold' : `${n} songs on hold`;
   $('#hold-count').textContent = rows.length === n ? total : `${rows.length} of ${total}`;
   $('#hold-random').disabled = !rows.length;

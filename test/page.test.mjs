@@ -123,6 +123,21 @@ test('Find goes through the songs on hold too, by title, artist or note', () => 
   assert.deepEqual(holdList(data, { words: '' }).map((h) => h.id), [1, 2, 3]);
 });
 
+test("words in nothing find the songs the server says are like them, the closest first", () => {
+  const data = { ...sheet(song('One', 'Ada', 1, 'VPOP'), song('Two', 'Ada', 2, 'USUK'), song('Three', 'Cy', 3, 'VPOP'), song('Four', 'Ben', 4, 'VPOP')),
+    holds: [{ id: 1, title: 'Low', artists: '', note: '', genre: '' }, { id: 2, title: 'High', artists: '', note: '', genre: 'VPOP' }] };
+  const [one, two, three] = data.songs;
+  const near = { [one.id]: 0.9, [two.id]: 0.7, [three.id]: 0.7 };
+  const titles = (rows) => rows.map((r) => r.title);
+  assert.deepEqual(titles(songList(data, { words: 'oen', near })), ['One', 'Three', 'Two']);
+  assert.deepEqual(titles(songList(data, { words: 'oen', near, oldest: true })), ['One', 'Two', 'Three']);
+  assert.deepEqual(titles(songList(data, { words: 'oen', near, genre: 'USUK' })), ['Two']);
+  assert.deepEqual(titles(songList(data, { words: 'four', near })), ['Four'], 'words that are in a title find that one alone');
+  assert.deepEqual(dashboard(data, { words: 'oen', near }).artists.map((a) => [a.name, a.songs.length]), [['Ada', 2], ['Cy', 1]]);
+  assert.deepEqual(titles(holdList(data, { words: 'hihg', near: { 1: 0.6, 2: 0.8 } })), ['High', 'Low']);
+  assert.deepEqual(titles(holdList(data, { words: 'hihg', near: {} })), []);
+});
+
 test('the row being fixed stays on show, in its place, whatever Find and the filter ask for', () => {
   const data = { ...sheet(song('One', 'Ada', 1, 'VPOP'), song('Two', 'Ben', 2, 'USUK'), song('Three', 'Cy', 3, 'VPOP')),
     holds: [{ id: 1, title: 'Low', artists: 'Ada', note: '', genre: '' }, { id: 2, title: 'High', artists: 'Ben', note: '', genre: 'JPOP' }] };

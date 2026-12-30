@@ -26,6 +26,8 @@ const WEB = new URL('../web/', import.meta.url).pathname;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 let db; // what it holds
 let down; // null, or the status it answers every write with, and an empty body: a proxy whose server is gone
+let near; // what it says is like the words it's asked for; null for a server that has no such thing
+let searches; // those words
 let writes; // the writes it was sent, [method, path, body]
 
 const song = (id, title, artists, day, genre) => ({ id, title, artists, day, genre, updated: 1 });
@@ -37,6 +39,8 @@ function fresh() {
     holds: [hold(1, 'Tin Robot', 'Bitwise', '', ''), hold(2, 'Night Bus', 'Ada', 'USUK', 'live one'), hold(3, 'Snow Day', 'Ben', '', '')],
   };
   down = null;
+  near = null;
+  searches = [];
   writes = [];
 }
 
@@ -48,6 +52,10 @@ const api = createServer(async (req, res) => {
     if (!existsSync(file)) return answer(404);
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
     return res.end(readFileSync(file));
+  }
+  if (path === 'api/search') {
+    searches.push(new URL(req.url, 'http://x').searchParams.get('find'));
+    return near ? answer(200, near) : answer(404, { error: 'not found' });
   }
   if (req.method === 'GET') return answer(200, path === 'api/data' ? { ...db, nextDay: 1 + Math.max(...db.songs.map((s) => s.day)) } : {});
   let text = '';
@@ -345,6 +353,26 @@ test('a song just added is named with Undo, and the same song on hold can go wit
   assert.deepEqual(db.holds.map((h) => h.title), ['Tin Robot', 'Night Bus', 'Snow Day']);
   assert.equal(db.songs.length, 3);
   assert.deepEqual(page.errors, []);
+});
+
+test('words found in nothing are looked up, once, and what is like them shows on every tab', { skip }, async () => {
+  const titles = (table) => run(`[...document.querySelectorAll('#${table} tr.rec')].map((r) => r.cells[${table === 'holds' ? 1 : 0}].firstChild.textContent)`);
+  await click('[data-tab=songs]');
+  await type('#find', 'low');
+  await until('document.querySelectorAll("#songs tr.rec").length === 1', 'Find');
+  assert.deepEqual(searches, []);
+  near = { songs: { 2: 0.9, 3: 0.6 }, holds: { 3: 0.7 } };
+  await type('#find', ' lwo tide ');
+  await until('document.querySelectorAll("#songs tr.rec").length === 2', 'what is like it');
+  assert.deepEqual([await titles('songs'), searches], [['Low Tide', 'Glass Garden'], ['lwo tide']]);
+  await click('[data-tab=holds]');
+  assert.deepEqual([await titles('holds'), searches], [['Snow Day'], ['lwo tide']]);
+  // From a server that has no such thing, nothing is found, as before.
+  near = null;
+  await type('#find', 'nothing like it');
+  await until(`${q('#holds tr.empty')}`, 'nothing');
+  await pause(100);
+  assert.deepEqual([searches, page.asked, page.errors], [['lwo tide', 'nothing like it'], [], []]);
 });
 
 test('with the server away a save says so, and what was typed or moved is as it was', { skip }, async () => {

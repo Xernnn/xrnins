@@ -337,7 +337,9 @@ class Searching(Base):
         """The titles [query] finds, in Songs and then in OnHold."""
         songs, holds = self.store.songs(), self.store.holds()
         found = x.search_songs(query, songs, holds)
-        titles = lambda rows, ids: [next(r["title"] for r in rows if r["id"] == i) for i in ids]  # noqa: E731
+
+        def titles(rows, like):
+            return [next(r["title"] for r in rows if r["id"] == i) for i in sorted(like, key=lambda i: -like[i])]
         return titles(songs, found["songs"]) + titles(holds, found["holds"])
 
     def test_a_word_matches_whole_words_only(self):
@@ -357,6 +359,13 @@ class Searching(Base):
         self.assertEqual(self.find("day 26"), [])
         self.assertEqual(self.find("instrumental"), ["Blue Hour", "Rainy Window"])
         self.assertEqual(self.find("us-uk"), ["Remember Me"])
+
+    def test_how_like_the_words_each_one_is(self):
+        held = self.store.add_hold("Remember Mee", "", "")["id"]
+        found = x.search_songs("remember mee", self.store.songs(), self.store.holds())
+        self.assertEqual((list(found["songs"]), found["holds"]), ([2], {held: 1}))
+        self.assertTrue(0.5 < found["songs"][2] < 1, found)
+        self.assertEqual(x.search_songs("day 2", self.store.songs(), self.store.holds()), {"songs": {2: 1}, "holds": {}})
 
     def test_a_second_search_reads_no_title_again(self):
         # Each song's title and artists, and the words searched for, were folded again for every
@@ -2517,6 +2526,17 @@ class Page(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/songs", {**one, "title": "Something Else"})[1]["held"], [])
         # Added from a hold, that one has gone, and a copy of it is still there to be taken off.
         self.assertEqual(self.call("POST", "/api/songs", {**one, "fromHold": held[0]})[1]["held"], held[1:])
+
+    def test_words_to_find_are_looked_up_for_the_owner(self):
+        song = self.store.add_song("Paper Lanterns", "Mai Linh", "VPOP", 4)
+        held = self.store.add_hold("Paper Lantern", "", "")
+        status, doc = self.call("GET", "/api/search?find=papr%20lanterns")
+        self.assertEqual((status, list(doc["songs"]), list(doc["holds"])), (200, [str(song["id"])], [str(held["id"])]))
+        self.assertEqual(self.call("GET", "/api/search?find=day%204")[1], {"songs": {str(song["id"]): 1}, "holds": {}})
+        for words in ("", "%20", "a" * 101):
+            self.assertEqual(self.call("GET", f"/api/search?find={words}")[0], 400, words)
+        self.assertEqual(self.call("GET", "/api/search?find=paper", user="guest")[0], 403)
+        self.assertEqual(self.call("GET", "/api/search?find=paper", user=None)[0], 401)
 
     def test_a_hold_keeps_a_genre_or_none(self):
         status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "Someone", "genre": "j-pop", "note": ""})

@@ -23,6 +23,8 @@ library only, plus `bcrypt` to read the shared users file, like the sync servers
                                     the holds it may be, still there
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
     DELETE /api/songs/<id>          needs If-Match: "<updated>"
+    GET    /api/search?find=<words> what Find's words are like, a letter off or by "day 26" or a genre's
+                                    name: {songs: {<id>: how like, up to 1}, holds: {...}}
     GET    /api/video?link=<link>   a YouTube link's video, its name and channel, and the title and
                                     artists read from them: {video, name, channel, title, artists}
     POST   /api/youtube/<id>        {"video": "<link>"} sets a song's video by hand, {"video": ""} goes
@@ -131,6 +133,7 @@ POLL_S = 50  # how long Telegram holds a getUpdates open when nothing comes
 POLL_AGAIN_S = (0, 2, 5, 15, 30)  # after a poll that didn't get through: at once, then less and less often
 TROUBLE_S = 300  # how long polls go unanswered before the log and the page say so
 MAX_TITLE, MAX_ARTISTS, MAX_NOTE = 200, 300, 1000
+MAX_FIND = 100  # words to find: each is held against every title, letter by letter
 WEB_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -324,20 +327,22 @@ def holds_like(title, holds):
 
 
 def search_songs(query, songs, holds):
-    """The ids of what [query] finds, the closest first: {"songs": [...], "holds": [...]}. "day 26" finds
-    that day's song and a genre's name ("us-uk", "voca") all of that genre; anything else is a fuzzy
-    match on title and artists."""
+    """What [query] finds: {"songs": {id: how like it, up to 1}, "holds": {...}}. "day 26" finds that
+    day's song and a genre's name ("us-uk", "voca") all of that genre; anything else is a fuzzy match on
+    title and artists."""
     day = re.fullmatch(r"day\s*([0-9]+)", query.strip(), flags=re.I)
     genre = parse_genre(query)
 
     def score(r):
         if day:
-            return r.get("day") == int(day.group(1))
-        return r["genre"].strip().upper() == genre if genre else search_score(query, r["title"], r["artists"])
+            return int(r.get("day") == int(day.group(1)))
+        if genre:
+            return int(r["genre"].strip().upper() == genre)
+        return min(1, round(search_score(query, r["title"], r["artists"]), 3))
 
     def found(rows):
-        scored = [(score(r), r["id"]) for r in rows]
-        return [rid for most, rid in sorted(scored, key=lambda x: -x[0]) if most]
+        scored = ((r["id"], score(r)) for r in rows)
+        return {rid: like for rid, like in scored if like}
 
     return {"songs": found(songs), "holds": found(holds)}
 
@@ -2864,6 +2869,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("If-None-Match") == tag["ETag"]:
                 return self.send(304, headers=tag)
             return self.send(200, body, "application/json; charset=utf-8", tag)
+        if path == "/api/search":
+            if not self.owner():
+                return None
+            find = urllib.parse.parse_qs(self.path.partition("?")[2]).get("find", [""])[0].strip()
+            if not 0 < len(find) <= MAX_FIND:
+                return self.send(400, f"find must be 1 to {MAX_FIND} characters")
+            store = self.app["store"]
+            return self.send_json(search_songs(find, store.songs(), store.holds()))
         if path == "/api/video":
             if not self.owner():
                 return None
