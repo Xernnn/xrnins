@@ -533,17 +533,27 @@ $('#add-song [name=title]').addEventListener('input', async (e) => {
   (input.value && f.artists.value ? f.genre : input).focus();
 });
 
-$('#add-song').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = e.currentTarget;
-  const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value };
+// The server is asked to [check] for a song this one looks like, unless it's to be added all the same.
+async function addSong(check) {
+  const f = $('#add-song');
+  const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value, check };
   if (f.day.value !== '') body.day = Number(f.day.value);
   if (addVideo) body.video = addVideo.video;
-  if (await send('api/songs', { method: 'POST', body })) {
-    f.title.value = f.artists.value = f.day.value = f.genre.value = '';
-    setAddVideo(null);
+  const ask = (like) => question(f, like, 'Add anyway', () => once(f, () => addSong(false)), clearAdd);
+  if (await send('api/songs', { method: 'POST', body }, { ask })) {
+    clearAdd();
     f.title.focus();
   }
+}
+
+function clearAdd() {
+  emptied($('#add-song'));
+  setAddVideo(null);
+}
+
+$('#add-song').addEventListener('submit', (e) => {
+  e.preventDefault();
+  once(e.currentTarget, () => addSong(true));
 });
 
 // ---- OnHold ---------------------------------------------------------------------------------------
@@ -657,7 +667,8 @@ function promoteForm(h) {
       video),
     el('div', { class: 'actions' },
       go,
-      el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: () => closeEditor() })));
+      el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: () => closeEditor() })),
+    el('p', { class: 'asked', role: 'alert' }));
   show();
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -673,7 +684,9 @@ function promoteForm(h) {
       }
       body.video = f.video.value.trim();
     }
-    send('api/songs', { method: 'POST', body }, { table: 'holds', id: h.id });
+    const add = (check) => once(f, () => send('api/songs', { method: 'POST', body: { ...body, check } },
+      { table: 'holds', id: h.id, ask: (like) => question(f, like, 'Add anyway', () => add(false)) }));
+    add(true);
   });
   return el('tr', { class: 'editing promoting' }, el('td', { colspan: 6 }, form));
 }
@@ -787,12 +800,16 @@ async function moveHold(id, where, refocus = false) {
   }
 }
 
-$('#add-hold').addEventListener('submit', async (e) => {
+async function addHold(check) {
+  const f = $('#add-hold');
+  const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value, note: f.note.value, check };
+  const ask = (like) => question(f, like, 'Hold anyway', () => once(f, () => addHold(false)), () => emptied(f));
+  if (await send('api/holds', { method: 'POST', body }, { ask })) emptied(f);
+}
+
+$('#add-hold').addEventListener('submit', (e) => {
   e.preventDefault();
-  const f = e.currentTarget;
-  if (await send('api/holds', { method: 'POST', body: { title: f.title.value, artists: f.artists.value, genre: f.genre.value, note: f.note.value } })) {
-    f.title.value = f.artists.value = f.note.value = f.genre.value = '';
-  }
+  once(e.currentTarget, () => addHold(true));
 });
 
 // On a phone the rows to add to fold into one button, to leave the screen to the list.
@@ -808,15 +825,48 @@ for (const opener of document.querySelectorAll('.opener')) {
 
 // ---- writing ----------------------------------------------------------------------------------------
 
-// [record] is the one a form is fixing: a save that lost a race with another device keeps that form and
-// what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
+// What's typed in [form] looks like a song already there, or a hold ([like], the server's answer): a line
+// in it names that one, with [label] to go on all the same ([go]) and, where the form has none of its
+// own, Cancel ([cancel]). Changing anything in the form takes the question back.
+function question(form, like, label, go, cancel = null) {
+  const line = form.querySelector('.asked');
+  const song = 'day' in like;
+  const names = [like.title, like.artists, song && `Day ${like.day}`, like.genre].filter(Boolean).join(' · ');
+  line.replaceChildren(
+    el('span', { text: `${song ? 'Already in Songs' : 'Already on hold'}: ${names}` }),
+    el('button', { type: 'button', class: 'primary small', text: label, onclick: go }),
+    ...(cancel ? [el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: cancel })] : []));
+  form.addEventListener('input', () => line.replaceChildren(), { once: true });
+}
+
+// A row that adds, ready for the next.
+function emptied(form) {
+  for (const input of form.querySelectorAll('input, select')) input.value = '';
+  form.querySelector('.asked').replaceChildren();
+}
+
+// One save from a form at a time: a second tap on its button before the first was answered added twice.
+const saving = new WeakSet();
+async function once(form, save) {
+  if (saving.has(form)) return;
+  saving.add(form);
+  try { await save(); } finally { saving.delete(form); }
+}
+
+// [record] is the one a form is fixing: a save that lost a race with another device keeps that form
+// and what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
 // closed the form and threw the typing away. [table] and [id] name the record this is about, whose
-// row closes once it's done; a row open for another stays, with what's typed in it.
-async function send(path, opts, { table, id, record } = {}) {
+// row closes once it's done; a row open for another stays, with what's typed in it. [ask] is given
+// the song or hold a new one looks like, when the server asks about it and has saved nothing.
+async function send(path, opts, { table, id, record, ask } = {}) {
   try {
     await api(path, opts);
   } catch (err) {
     if (err instanceof Stop) return false;
+    if (err.status === 409 && ask && err.doc && err.doc.like) {
+      ask(err.doc.like);
+      return false;
+    }
     if (err.status === 412 && record && err.doc && err.doc.current) {
       record.updated = err.doc.current.updated;
       alert('Changed elsewhere. Save again to keep yours.');

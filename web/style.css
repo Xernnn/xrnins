@@ -431,6 +431,22 @@ body.dragging-hold, body.dragging-hold * { cursor: grabbing; user-select: none; 
   padding: 2px 4px 6px;
 }
 
+/* What's typed looks like a song already there, or a hold: which one, and whether to go on. */
+.asked {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 3px 4px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.asked:empty { display: none; }
+.asked span { min-width: 0; overflow-wrap: anywhere; }
+
 /* Add as a song: the song it will be, not the hold. A band in the genre's colour once one's picked,
    its fields with their labels, and a green frame where Fix has the blue one. */
 .sheet tr.promoting td { background: var(--chrome); box-shadow: inset 0 0 0 2px var(--accent); }

@@ -16,15 +16,18 @@ library only, plus `bcrypt` to read the shared users file, like the sync servers
     GET    /api/status              whether the Daily Story Bot is reaching Telegram, the last cover
                                     sent, the one due by now and the last there is, and how the
                                     YouTube playlist is doing
-    POST   /api/songs               {title, artists, genre, day?, fromHold?, video?}: day defaults to the
-                                    next; video, a YouTube link, is the song's from the start
+    POST   /api/songs               {title, artists, genre, day?, fromHold?, video?, check?}: day defaults
+                                    to the next; video, a YouTube link, is the song's from the start;
+                                    with check, a song that looks like one already there isn't added but
+                                    answered 409 {like: <that song>}
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
     DELETE /api/songs/<id>          needs If-Match: "<updated>"
     GET    /api/video?link=<link>   a YouTube link's video, its name and channel, and the title and
                                     artists read from them: {video, name, channel, title, artists}
     POST   /api/youtube/<id>        {"video": "<link>"} sets a song's video by hand, {"video": ""} goes
                                     back to searching, {"skip": true} leaves it out of the playlist
-    POST   /api/holds               {title, artists?, genre?, note?}: it goes at the end of the list
+    POST   /api/holds               {title, artists?, genre?, note?, check?}: it goes at the end of the
+                                    list; with check, 409 {like: <the song or the hold>} as above
     PUT    /api/holds/<id>          {title, artists, genre?, note}; needs If-Match: "<updated>"
     POST   /api/holds/<id>/move     {"before": <id>} or {"after": <id>}: moves it in the list's order
     DELETE /api/holds/<id>          needs If-Match: "<updated>"
@@ -294,6 +297,11 @@ def find_duplicate(title, artists, songs):
         if a >= DUP_ARTIST_MIN and t * 0.72 + a * 0.28 > most:
             best, most = s, t * 0.72 + a * 0.28
     return best
+
+
+def song_with_video(store, video):
+    """The song that already has [video], or None."""
+    return next(filter(None, (store.song(sid) for sid, row in store.youtube().items() if row["video"] == video)), None)
 
 
 def find_hold_conflict(title, artists, songs, holds):
@@ -2897,9 +2905,15 @@ class Handler(BaseHTTPRequestHandler):
         if move:
             return self.move_hold(int(move.group(1)), doc)
         try:
+            # {"check": true}: one that looks like a song already there, or like a hold, is asked about
+            # first (409, with that one as "like"). Sent again without it, it's added.
+            check = isinstance(doc, dict) and doc.get("check") is True
             if path == "/api/holds":
                 h = clean_hold(doc)
-                return self.send_json(store.add_hold(h["title"], h["artists"], h["note"], h["genre"]), 201)
+                with store.lock:  # looked for and added in one go
+                    like = find_hold_conflict(h["title"], h["artists"], store.songs(), store.holds()) if check else None
+                    hold = None if like else store.add_hold(h["title"], h["artists"], h["note"], h["genre"])
+                return self.send_json(hold, 201) if hold else self.already_there(like)
             s = clean_song(doc, partial_day=True)
             from_hold = doc.get("fromHold")
             if from_hold is not None and (isinstance(from_hold, bool) or not isinstance(from_hold, int) or not store.hold(from_hold)):
@@ -2909,10 +2923,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(video, str) or len(video) > 500 or not video_id(video):
                     raise BadInput("video must be a YouTube video link")
                 video = self.app.get("videos", VideoReader()).known(video_id(video))
-            artists = canonical_artists(s["artists"], store.songs())
-            return self.send_json(store.add_song(s["title"], artists, s["genre"], s["day"], from_hold, video), 201)
+            with store.lock:
+                songs = store.songs()
+                artists = canonical_artists(s["artists"], songs)
+                like = check and ((video and song_with_video(store, video["video"])) or find_duplicate(s["title"], artists, songs))
+                song = None if like else store.add_song(s["title"], artists, s["genre"], s["day"], from_hold, video)
+            return self.send_json(song, 201) if song else self.already_there(like)
         except BadInput as e:
             return self.send(400, str(e))
+
+    def already_there(self, like):
+        return self.send_json({"error": "looks like one already there", "like": like}, 409)
 
     def do_PUT(self):
         table, rid = self.record_path()

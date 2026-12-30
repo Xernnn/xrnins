@@ -2469,6 +2469,45 @@ class Page(unittest.TestCase):
         for bad in ("https://example.com/", 5, "x" * 501):
             self.assertEqual(self.call("POST", "/api/songs", {"title": "T", "artists": "A", "genre": "VPOP", "video": bad})[0], 400, bad)
 
+    def test_a_song_that_looks_like_one_already_there_is_asked_about_first(self):
+        there = self.store.add_song("Đường Về Nhà", "Ca Sĩ Mẫu", "VPOP", 4)
+        typed = {"title": "Duong ve nha", "artists": "ca si mau", "genre": "VPOP"}
+        status, doc = self.call("POST", "/api/songs", {**typed, "check": True})
+        self.assertEqual((status, doc["like"]), (409, there))
+        self.assertEqual(len(self.store.songs()), 1)
+        # Added anyway; and by a page from before, which knows no "check".
+        self.assertEqual(self.call("POST", "/api/songs", {**typed, "check": False})[0], 201)
+        self.assertEqual(self.call("POST", "/api/songs", typed)[0], 201)
+        status, song = self.call("POST", "/api/songs", {**typed, "title": "Duong ve nha 2", "check": True})
+        self.assertEqual((status, song["artists"]), (201, "Ca Sĩ Mẫu"))  # another number, another song
+
+    def test_a_video_already_a_songs_is_asked_about_first(self):
+        there = self.store.add_song("Paper Lanterns", "Mai Linh", "VPOP", 4)
+        self.store.set_youtube(there["id"], video="madeup00001", manual=1)
+        gone = self.store.add_song("Deleted Since", "Someone", "VPOP", 5)
+        self.store.set_youtube(gone["id"], video="madeup00002", manual=1)
+        self.store.delete("songs", gone["id"])
+        self.addCleanup(self.store.drop_youtube, there["id"])
+        self.addCleanup(self.store.drop_youtube, gone["id"])
+        typed = {"title": "Something Else", "artists": "Someone", "genre": "VPOP", "check": True}
+        status, doc = self.call("POST", "/api/songs", {**typed, "video": "https://youtu.be/madeup00001"})
+        self.assertEqual((status, doc["like"]["id"]), (409, there["id"]))
+        status, song = self.call("POST", "/api/songs", {**typed, "video": "https://youtu.be/madeup00002"})
+        self.assertEqual((status, song["title"]), (201, "Something Else"))
+        self.store.drop_youtube(song["id"])
+
+    def test_a_hold_already_held_or_a_song_is_asked_about_first(self):
+        song = self.store.add_song("Kept", "Someone", "VPOP", 9)
+        self.assertEqual(self.call("POST", "/api/holds", {"title": "kept", "check": True}), (409, {
+            "error": "looks like one already there", "like": song}))
+        held = self.call("POST", "/api/holds", {"title": "Rainy Window", "artists": "Ada", "check": True})[1]
+        status, doc = self.call("POST", "/api/holds", {"title": "Rainy  window", "check": True})
+        self.assertEqual((status, doc["like"]), (409, held))
+        self.assertEqual(len(self.store.holds()), 1)
+        self.assertEqual(self.call("POST", "/api/holds", {"title": "Rainy window"})[0], 201)
+        # A song on hold isn't "already there" when it's added: that's what a hold is for.
+        self.assertEqual(self.call("POST", "/api/songs", {"title": "Rainy Window", "artists": "Ada", "genre": "VPOP", "check": True})[0], 201)
+
     def test_a_hold_keeps_a_genre_or_none(self):
         status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "Someone", "genre": "j-pop", "note": ""})
         self.assertEqual((status, hold["genre"]), (201, "JPOP"))

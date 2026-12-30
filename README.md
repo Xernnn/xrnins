@@ -39,12 +39,16 @@ same columns, full width, with the top rows frozen while the rest scrolls:
   song to fix it in Songs.
 - **Songs:** Title, Artist(s), Day No and Genre, with a genre filter and Sort Day (newest first, or
   oldest first as the sheet had them). The yellow row under the header adds a song (a YouTube link
-  pasted as its title fills in the title and artist, and ▶ beside Add is its video); double-click a
-  row (double-tap on a phone) to fix or delete it, or press its Fix. A row being fixed stays as typed
-  while Find or a filter narrows the list, and is asked about before it closes with changes. Songs the Dashboard can't place
-  (an unknown genre, no day) are still listed here so they can be fixed.
+  pasted as its title fills in the title and artist, and ▶ beside Add is its video). One that looks
+  like a song already there, a letter or two or the accents apart, or whose video is another song's,
+  isn't added at once: a line under it names that song, with "Add anyway" and Cancel. An artist
+  already in the list is spelled as there. Double-click a row (double-tap on a phone) to fix or
+  delete it, or press its Fix. A row being fixed stays as typed while Find or a filter narrows the
+  list, and is asked about before it closes with changes. Songs the Dashboard can't place (an unknown
+  genre, no day) are still listed here so they can be fixed.
 - **OnHold:** Title, Artist(s), Genre (which can wait) and Note, with a genre filter (or "No
-  genre"), a row to add to, and Add as a song, Fix and Delete. Drag a row by its ⠿ grip to move it
+  genre"), a row to add to, and Add as a song, Fix and Delete. A hold that's a song already, or held
+  already, is asked about in the same way ("Hold anyway"). Drag a row by its ⠿ grip to move it
   (a finger works too), or focus the grip and press the up and down arrows. Random picks one of the holds on show (the filter and Find count), picks
   it out and scrolls to it; pressed again, it picks another. Fix changes the hold where it stands. Add as a song opens a different form
   in green: the song it will be, in its genre's colour, with its day (the next one unless typed) and,
@@ -223,10 +227,10 @@ The API, for completeness (all JSON):
 | `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day, and each song's video once a playlist is set up |
 | `GET /api/status` | whether the Daily Story Bot is reaching Telegram, the last cover sent (`sent`), the one due by now (`due`) and the last there is (`last`), and how the YouTube playlist is doing |
 | `GET /api/video?link=<link>` | a YouTube link's video: `{video, name, channel, title, artists}`, the title and artists read from its name and channel; 404 when YouTube has no such video |
-| `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start |
+| `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?, check?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start; with `check: true`, a song that looks like one already there isn't added but answered 409 with that one, `{like: {...}}` |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
 | `POST /api/youtube/<id>` | `{video: "<link>"}` sets a song's video by hand, `{video: ""}` searches again, `{skip: true}` leaves it out |
-| `POST /api/holds` | `{title, artists?, genre?, note?}`: it goes at the end of the list |
+| `POST /api/holds` | `{title, artists?, genre?, note?, check?}`: it goes at the end of the list; with `check: true`, 409 with `like`, the song or the hold it looks like |
 | `PUT`, `DELETE /api/holds/<id>` | with `If-Match: "<updated>"` |
 | `POST /api/holds/<id>/move` | `{"before": <id>}` or `{"after": <id>}`: moves it in the list; not an edit, so it needs no `If-Match` |
 
@@ -358,7 +362,7 @@ node --test test
 node --test test/page.e2e.mjs
 ```
 
-The first (182 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
+The first (185 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
 as an earlier run left it; the second (25) check the page's own arithmetic (`web/model.js`: the

@@ -57,6 +57,8 @@ const api = createServer(async (req, res) => {
   if (down) return answer(down);
   const [, table, id, move] = path.split('/');
   if (move) return answer(200, { holds: db.holds });
+  const like = body?.check && [...db.songs, ...(table === 'holds' ? db.holds : [])].find((it) => it.title.toLowerCase() === body.title.toLowerCase());
+  if (like) return answer(409, { error: 'looks like one already there', like });
   if (req.method === 'POST') db[table].push({ id: 10 + writes.length, note: '', day: 9, ...body, updated: 1 });
   else if (req.method === 'DELETE') db[table] = db[table].filter((it) => it.id !== Number(id));
   else db[table] = db[table].map((it) => (it.id === Number(id) ? { ...it, ...body, updated: it.updated + 1 } : it));
@@ -230,9 +232,61 @@ test("a new song's genre is picked, never the list's first by default", { skip }
   await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
   await click('#add-song button');
   await until('document.querySelectorAll("#songs tr.rec").length === 4', 'the song');
-  assert.deepEqual(writes, [['POST', 'api/songs', { title: 'Third Rail', artists: 'Ada', genre: 'USUK' }]]);
+  assert.deepEqual(writes, [['POST', 'api/songs', { title: 'Third Rail', artists: 'Ada', genre: 'USUK', check: true }]]);
   // The next one starts without a genre too, as a new hold does.
   assert.equal(await value('#add-song [name=genre]'), '');
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a song that looks like one already there is asked about, and nothing is added till the answer', { skip }, async () => {
+  const typed = async () => {
+    await type('#add-song [name=title]', 'low tide');
+    await type('#add-song [name=artists]', 'The Gulls');
+    await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+    await click('#add-song button.primary');
+    await until(`${q('#add-song .asked')}.textContent`, 'the question');
+  };
+  await click('[data-tab=songs]');
+  await typed();
+  assert.equal(await run(`${q('#add-song .asked span')}.textContent`), 'Already in Songs: Low Tide · The Gulls · Day 2 · USUK');
+  assert.equal(db.songs.length, 3);
+  assert.equal(await value('#add-song [name=title]'), 'low tide');
+  // Put right, it's no longer the question's: it goes, and Add asks afresh.
+  await type('#add-song [name=title]', 'Low Tide at Night');
+  assert.equal(await run(`${q('#add-song .asked')}.textContent`), '');
+  await type('#add-song [name=title]', '');
+  await typed();
+  await click('#add-song .asked button.quiet');
+  assert.deepEqual([await value('#add-song [name=title]'), await value('#add-song [name=artists]'), await run(`${q('#add-song .asked')}.textContent`)], ['', '', '']);
+  await typed();
+  // Two taps on it add it once.
+  await run(`const go = ${q('#add-song .asked button.primary')}; go.click(); go.click()`);
+  await until('document.querySelectorAll("#songs tr.rec").length === 4', 'the song');
+  await pause(100);
+  assert.equal(db.songs.length, 4);
+  assert.deepEqual([await value('#add-song [name=title]'), await run(`${q('#add-song .asked')}.textContent`)], ['', '']);
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a hold already held is asked about, and so is a held song made a song twice', { skip }, async () => {
+  await click('[data-tab=holds]');
+  await type('#add-hold [name=title]', 'tin robot');
+  await click('#add-hold button.primary');
+  await until(`${q('#add-hold .asked')}.textContent`, 'the question');
+  assert.equal(await run(`${q('#add-hold .asked span')}.textContent`), 'Already on hold: Tin Robot · Bitwise');
+  assert.equal(db.holds.length, 3);
+  await click('#add-hold .asked button.primary');
+  await until('document.querySelectorAll("#holds tr.rec").length === 4', 'the hold');
+  assert.equal(await value('#add-hold [name=title]'), '');
+  db.songs.push(song(4, 'Night Bus', 'Ada', 4, 'USUK'));
+  await click(`#holds button[aria-label='Add "Night Bus" as a song']`);
+  await click('form.promote button.primary');
+  await until(`${q('form.promote .asked')}.textContent`, 'the question');
+  assert.equal(await run(`${q('form.promote .asked span')}.textContent`), 'Already in Songs: Night Bus · Ada · Day 4 · USUK');
+  await click('form.promote .asked button.primary');
+  await until(`!${q('form.promote')}`, 'the song');
+  assert.equal(db.songs.length, 5);
+  assert.deepEqual(writes.at(-1)[2], { title: 'Night Bus', artists: 'Ada', genre: 'USUK', fromHold: 2, check: false });
   assert.deepEqual([page.asked, page.errors], [[], []]);
 });
 
