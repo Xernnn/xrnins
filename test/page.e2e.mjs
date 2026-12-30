@@ -26,6 +26,7 @@ const WEB = new URL('../web/', import.meta.url).pathname;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 let db; // what it holds
 let down; // null, or the status it answers every write with, and an empty body: a proxy whose server is gone
+let video; // what it reads from a YouTube link, or the promise of it
 let near; // what it says is like the words it's asked for; null for a server that has no such thing
 let searches; // those words
 let writes; // the writes it was sent, [method, path, body]
@@ -39,6 +40,7 @@ function fresh() {
     holds: [hold(1, 'Tin Robot', 'Bitwise', '', ''), hold(2, 'Night Bus', 'Ada', 'USUK', 'live one'), hold(3, 'Snow Day', 'Ben', '', '')],
   };
   down = null;
+  video = {};
   near = null;
   searches = [];
   writes = [];
@@ -53,6 +55,7 @@ const api = createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
     return res.end(readFileSync(file));
   }
+  if (path === 'api/video') return answer(200, await video);
   if (path === 'api/search') {
     searches.push(new URL(req.url, 'http://x').searchParams.get('find'));
     return near ? answer(200, near) : answer(404, { error: 'not found' });
@@ -91,6 +94,8 @@ async function openBrowser() {
   const profile = mkdtempSync(join(tmpdir(), 'xrnins-chrome-'));
   const proc = spawn(CHROME, [...(CHROME.endsWith('headless-shell') ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--disable-background-networking', '--disable-component-update', '--disable-sync',
+    // Headless on a machine with no mouse says it has none: the page is a laptop's unless a test says a phone.
+    '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
     '--disable-gpu', '--window-size=1000,800', 'about:blank'], { stdio: 'ignore', env: { ...process.env, XDG_RUNTIME_DIR: profile, DBUS_SESSION_BUS_ADDRESS: 'disabled:' } });
   const gone = new Promise((r) => { proc.once('exit', r); });
   stop = async () => { proc.kill('SIGKILL'); await gone; await pause(300); rmSync(profile, { recursive: true, force: true, maxRetries: 10 }); };
@@ -373,6 +378,50 @@ test('words found in nothing are looked up, once, and what is like them shows on
   await until(`${q('#holds tr.empty')}`, 'nothing');
   await pause(100);
   assert.deepEqual([searches, page.asked, page.errors], [['lwo tide', 'nothing like it'], [], []]);
+});
+
+test('a link still being read is not added as a title', { skip }, async () => {
+  let read;
+  video = new Promise((r) => { read = r; });
+  await click('[data-tab=songs]');
+  await type('#add-song [name=artists]', 'Ada');
+  await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+  await type('#add-song [name=title]', 'https://youtu.be/madeup00001');
+  await click('#add-song button.primary');
+  await pause(100);
+  assert.deepEqual(writes, []);
+  read({ video: 'madeup00001', name: 'Ada - Third Rail (MV)', channel: 'Ada', title: 'Third Rail', artists: 'Ada' });
+  await until(`${q('#add-song [name=title]')}.value === 'Third Rail'`, 'the title');
+  await click('#add-song button.primary');
+  await until(`!${q('#added')}.hidden`, 'the song');
+  assert.deepEqual(writes.map((w) => w[2]), [{ title: 'Third Rail', artists: 'Ada', genre: 'USUK', check: true, video: 'madeup00001' }]);
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('on a phone the keyboard stays away from the song just added; with a mouse the next is typed at once', { skip }, async () => {
+  const add = async (title) => {
+    await type('#add-song [name=artists]', 'Ada');
+    await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+    await type('#add-song [name=title]', title);
+    await run(`${q('#add-song')}.requestSubmit()`); // Enter, with the title still in focus
+    await until(`${q('#added')}.textContent.includes(${JSON.stringify(title)}) && !${q('#add-song [name=title]')}.value`, 'the song');
+    return run('document.activeElement.name ?? null');
+  };
+  await click('[data-tab=songs]');
+  assert.equal(await add('Third Rail'), 'title');
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 393, height: 760, deviceScaleFactor: 1, mobile: true });
+  await page.call('Emulation.setTouchEmulationEnabled', { enabled: true });
+  try {
+    await click('#tab-songs .opener');
+    assert.equal(await run("matchMedia('(pointer: coarse)').matches"), true);
+    assert.equal(await add('Fourth Rail'), null);
+    // The add row, the song in the list and its Undo all fit the screen above where a keyboard was.
+    const at = (sel) => run(`(() => { const r = ${q(sel)}.getBoundingClientRect(); return [r.left >= 0, r.right <= 393, r.top >= 0, r.bottom <= 760]; })()`);
+    for (const sel of ['#add-song button.primary', '#songs tr.rec', '#added button']) assert.deepEqual(await at(sel), [true, true, true, true], sel);
+  } finally {
+    await page.call('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await page.call('Emulation.clearDeviceMetricsOverride');
+  }
 });
 
 test('with the server away a save says so, and what was typed or moved is as it was', { skip }, async () => {

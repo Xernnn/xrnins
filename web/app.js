@@ -609,18 +609,20 @@ $('#add-song [name=title]').addEventListener('input', async (e) => {
     input.reportValidity();
     return;
   }
+  input.setCustomValidity('Reading the link'); // Add waits for it: the link itself is no title
   let read = null;
+  let gone = false;
   try {
     read = await api(`api/video?link=${encodeURIComponent(typed.trim())}`);
   } catch (err) {
-    if (err instanceof Stop || input.value !== typed) return;
-    if (err.status === 400 || err.status === 404) {
-      input.setCustomValidity('Video unavailable');
-      input.reportValidity();
-      return;
-    }
+    gone = err.status === 400 || err.status === 404;
   }
   if (input.value !== typed) return; // typed on while YouTube was asked
+  input.setCustomValidity(gone ? 'Video unavailable' : '');
+  if (gone) {
+    input.reportValidity();
+    return;
+  }
   // Not read (YouTube out of reach): the video stays, and the title is typed.
   input.value = read ? read.title : '';
   if (read && read.artists) f.artists.value = read.artists;
@@ -639,7 +641,9 @@ async function addSong(check) {
   if (!song) return;
   clearAdd();
   showAdded({ id: song.id, held: song.held || [], gone: [] });
-  f.title.focus();
+  // On a phone the keyboard would come back over the song just added; there it goes away.
+  if (POINTER.matches) f.title.focus();
+  else document.activeElement?.blur();
 }
 
 function clearAdd() {
