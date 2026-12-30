@@ -2,7 +2,7 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
+  coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
   saveLabel, secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
 } from './model.js';
 
@@ -59,7 +59,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Fills a cell with its genre's colour from the sheet, or marks a genre the bot doesn't know.
+// Fills a cell with its genre's colour from the sheet, or marks a genre it doesn't know.
 function tint(node, genre) {
   const color = data.colors[genre];
   node.classList.add('g');
@@ -174,7 +174,7 @@ function followLink() {
   renderSongs();
   document.querySelector('#songs tr.picked')?.scrollIntoView({ block: 'center' });
 }
-// The songs are read again first: it may be one the bot added since.
+// The songs are read again first: it may be one added elsewhere since.
 window.addEventListener('hashchange', () => { if (!open) load({ quiet: true }); });
 
 // Escape puts a row being fixed back as it was, wherever the focus is.
@@ -211,7 +211,7 @@ function showFailure(err) {
 
 $('#retry').addEventListener('click', () => load());
 
-// Shown again (the tab, or the hub window it lives in, gets focus): the songs the bot added since.
+// Shown again (the tab, or the hub window it lives in, gets focus): the songs added elsewhere since.
 function refresh() {
   if (shouldRefresh({ hidden: document.hidden, shown: !$('#app').hidden, editing: open !== null, loading, last: loadedAt, now: performance.now() })) {
     load({ quiet: true });
@@ -255,7 +255,10 @@ async function load({ quiet = false } = {}) {
   let fresh = null;
   try {
     fresh = await api('api/data', { known: kept });
-    if (fresh) data = fresh;
+    if (fresh) {
+      data = fresh;
+      nearAsked = null;
+    }
   } catch (err) {
     if (!(err instanceof Stop) && !quiet) showFailure(err);
     return;
@@ -287,12 +290,12 @@ async function load({ quiet = false } = {}) {
   }
   if (fresh || !quiet) render();
   followLink();
-  api('api/status').then(showBot).catch(() => {});
+  api('api/status').then(showStatus).catch(() => {});
 }
 
-function showBot(status) {
-  const banner = $('#bot');
-  const words = [botLabel(status), coverLabel(status.covers), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
+function showStatus(status) {
+  const banner = $('#status');
+  const words = [coverLabel(status.covers), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
   banner.hidden = !words;
   if (words) banner.textContent = words;
   const figure = coverFigure(status.covers);
@@ -304,6 +307,75 @@ function render() {
   renderArtists();
   renderSongs();
   renderHolds();
+  renderAdded();
+  if (findWords('songs').near) lookNear(); // the songs may have changed
+}
+
+// ---- the song just added ----------------------------------------------------------------------------
+
+// Named over the tabs for half a minute, with Undo and, while the same song is still on hold, Take off
+// hold. [held] are the ids of those holds; [gone] the holds that left the list with the song, each
+// { hold, before }: itself and the id of the one it stood before, for Undo to put back.
+let added = null; // { id, held, gone }
+let addedTimer = 0;
+function showAdded(what) {
+  added = what;
+  clearTimeout(addedTimer);
+  if (added) addedTimer = setTimeout(() => showAdded(null), 30_000);
+  renderAdded();
+}
+
+function renderAdded() {
+  const bar = $('#added');
+  const song = added && data.songs.find((s) => s.id === added.id);
+  bar.hidden = !song;
+  if (!song) return;
+  const held = data.holds.filter((h) => added.held.includes(h.id));
+  bar.replaceChildren(
+    el('span', { text: `Added: Day ${song.day} · ${song.title} · ${song.artists}` }),
+    el('button', { type: 'button', class: 'quiet small', text: 'Undo', onclick: () => once(bar, undoAdded) }),
+    ...(held.length ? [
+      el('span', { text: `On hold: ${[held[0].title, held[0].artists].filter(Boolean).join(' · ')}` }),
+      el('button', { type: 'button', class: 'quiet small', text: 'Take off hold', onclick: () => once(bar, takeOffHold) }),
+    ] : []));
+}
+
+const leaving = (id) => {
+  const at = data.holds.findIndex((h) => h.id === id);
+  return { hold: data.holds[at], before: data.holds[at + 1]?.id };
+};
+
+async function takeOffHold() {
+  const mine = added;
+  for (const id of mine.held) {
+    const left = leaving(id);
+    if (!left.hold) continue;
+    if (!(await send(`api/holds/${id}`, { method: 'DELETE', tag: left.hold.updated }, { table: 'holds', id }))) return;
+    mine.gone.push(left);
+  }
+  if (added === mine) showAdded(mine);
+}
+
+// The holds are put back first, so a connection lost halfway leaves the song in both lists, not in
+// neither. One that's back isn't put back again when Undo is pressed again.
+async function undoAdded() {
+  const { id, gone } = added;
+  while (gone.length) {
+    const { hold, before } = gone.at(-1);
+    let back;
+    try {
+      back = await api('api/holds', { method: 'POST', body: { title: hold.title, artists: hold.artists, genre: hold.genre, note: hold.note } });
+    } catch (err) {
+      if (!(err instanceof Stop)) alert(saveLabel(err));
+      return;
+    }
+    gone.pop();
+    for (const other of gone) if (other.before === hold.id) other.before = back.id;
+    // Not back in its place, it's at the end of the list, where a new one goes.
+    if (before) await api(`api/holds/${back.id}/move`, { method: 'POST', body: { before } }).catch(() => {});
+  }
+  const song = data.songs.find((s) => s.id === id);
+  if (song) await send(`api/songs/${id}`, { method: 'DELETE', tag: song.updated }, { table: 'songs', id });
 }
 
 // ---- the Dashboard --------------------------------------------------------------------------------
@@ -311,7 +383,8 @@ function render() {
 function renderArtists() {
   stale.delete('artists');
   const genre = $('#artist-genre').value || 'ALL';
-  const board = dashboard(data, { genre, oldest: $('#artist-sort').value === 'old', words: $('#find').value });
+  const board = dashboard(data, { genre, oldest: $('#artist-sort').value === 'old', ...findWords('songs') });
+  if (!board.songs) lookNear();
 
   // Each artist is a row group, as in the sheet: their name and count, then their songs, each title
   // filled with its genre's colour. A song double-clicked opens in Songs to be fixed.
@@ -369,12 +442,14 @@ $('#artist-sort').addEventListener('change', renderArtists);
 // ---- Songs ----------------------------------------------------------------------------------------
 
 function songFilters() {
-  return { words: $('#find').value, genre: $('#song-genre').value || 'ALL', oldest: $('#song-sort').value === 'old' };
+  return { ...findWords('songs'), genre: $('#song-genre').value || 'ALL', oldest: $('#song-sort').value === 'old' };
 }
 
 function renderSongs() {
   stale.delete('songs');
-  const rows = songList(data, { ...songFilters(), keep: openIn('songs') });
+  const keep = openIn('songs');
+  const rows = songList(data, { ...songFilters(), keep });
+  if (rows.every((s) => s.id === keep)) lookNear();
   $('#song-count').textContent = rows.length === data.songs.length ? `${rows.length} songs` : `${rows.length} of ${data.songs.length} songs`;
   $('#songs').replaceChildren(...(rows.length
     ? rows.map((s) => (open === `song:${s.id}` ? editor(open, () => songForm(s)) : songRow(s)))
@@ -461,13 +536,33 @@ const RENDER = { artists: () => renderArtists(), songs: () => renderSongs(), hol
 let findTimer = 0;
 $('#find').addEventListener('input', () => {
   clearTimeout(findTimer);
-  findTimer = setTimeout(() => {
-    if (!data) return;
-    const shown = document.querySelector('[role=tab][aria-selected=true]')?.dataset.tab || 'artists';
-    for (const name of Object.keys(RENDER)) if (name !== shown) stale.add(name);
-    RENDER[shown]();
-  }, 100);
+  findTimer = setTimeout(redraw, 100);
 });
+function redraw() {
+  if (!data) return;
+  const shown = document.querySelector('[role=tab][aria-selected=true]')?.dataset.tab || 'artists';
+  for (const name of Object.keys(RENDER)) if (name !== shown) stale.add(name);
+  RENDER[shown]();
+}
+
+// Words found in nothing on the tab shown are looked up on the server, which knows a slip from another
+// song, "day 26" and a genre's name; asked once for the same words and songs.
+let near = null; // { words, songs, holds }, the last two { id: how like }
+let nearAsked = null; // the words asked about since the songs were last read
+function findWords(table) {
+  const words = $('#find').value.trim();
+  return { words, near: near && near.words === words ? near[table] : null };
+}
+async function lookNear() {
+  const { words } = findWords('songs');
+  if (!words || nearAsked === words) return;
+  nearAsked = words;
+  // Out of reach, or a server from before: nothing's found, as without it.
+  const found = await api(`api/search?find=${encodeURIComponent(words)}`).catch(() => null);
+  if (!found || nearAsked !== words) return;
+  near = { words, songs: found.songs, holds: found.holds };
+  redraw();
+}
 // / or Ctrl+F goes to it, as in a sheet, unless something else is being typed into.
 document.addEventListener('keydown', (e) => {
   if ($('#app').hidden) return;
@@ -514,18 +609,20 @@ $('#add-song [name=title]').addEventListener('input', async (e) => {
     input.reportValidity();
     return;
   }
+  input.setCustomValidity('Reading the link'); // Add waits for it: the link itself is no title
   let read = null;
+  let gone = false;
   try {
     read = await api(`api/video?link=${encodeURIComponent(typed.trim())}`);
   } catch (err) {
-    if (err instanceof Stop || input.value !== typed) return;
-    if (err.status === 400 || err.status === 404) {
-      input.setCustomValidity('Video unavailable');
-      input.reportValidity();
-      return;
-    }
+    gone = err.status === 400 || err.status === 404;
   }
   if (input.value !== typed) return; // typed on while YouTube was asked
+  input.setCustomValidity(gone ? 'Video unavailable' : '');
+  if (gone) {
+    input.reportValidity();
+    return;
+  }
   // Not read (YouTube out of reach): the video stays, and the title is typed.
   input.value = read ? read.title : '';
   if (read && read.artists) f.artists.value = read.artists;
@@ -533,29 +630,44 @@ $('#add-song [name=title]').addEventListener('input', async (e) => {
   (input.value && f.artists.value ? f.genre : input).focus();
 });
 
-$('#add-song').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = e.currentTarget;
-  const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value };
+// The server is asked to [check] for a song this one looks like, unless it's to be added all the same.
+async function addSong(check) {
+  const f = $('#add-song');
+  const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value, check };
   if (f.day.value !== '') body.day = Number(f.day.value);
   if (addVideo) body.video = addVideo.video;
-  if (await send('api/songs', { method: 'POST', body })) {
-    f.title.value = f.artists.value = f.day.value = f.genre.value = '';
-    setAddVideo(null);
-    f.title.focus();
-  }
+  const ask = (like) => question(f, like, 'Add anyway', () => once(f, () => addSong(false)), clearAdd);
+  const song = await send('api/songs', { method: 'POST', body }, { ask });
+  if (!song) return;
+  clearAdd();
+  showAdded({ id: song.id, held: song.held || [], gone: [] });
+  // On a phone the keyboard would come back over the song just added; there it goes away.
+  if (POINTER.matches) f.title.focus();
+  else document.activeElement?.blur();
+}
+
+function clearAdd() {
+  emptied($('#add-song'));
+  setAddVideo(null);
+}
+
+$('#add-song').addEventListener('submit', (e) => {
+  e.preventDefault();
+  once(e.currentTarget, () => addSong(true));
 });
 
 // ---- OnHold ---------------------------------------------------------------------------------------
 
 function holdFilters() {
-  return { words: $('#find').value, genre: $('#hold-genre').value || 'ALL' };
+  return { ...findWords('holds'), genre: $('#hold-genre').value || 'ALL' };
 }
 
 function renderHolds() {
   stale.delete('holds');
   const n = data.holds.length;
-  const rows = holdList(data, { ...holdFilters(), keep: openIn('holds') });
+  const keep = openIn('holds');
+  const rows = holdList(data, { ...holdFilters(), keep });
+  if (rows.every((h) => h.id === keep)) lookNear();
   const total = n === 1 ? '1 song on hold' : `${n} songs on hold`;
   $('#hold-count').textContent = rows.length === n ? total : `${rows.length} of ${total}`;
   $('#hold-random').disabled = !rows.length;
@@ -657,7 +769,8 @@ function promoteForm(h) {
       video),
     el('div', { class: 'actions' },
       go,
-      el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: () => closeEditor() })));
+      el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: () => closeEditor() })),
+    el('p', { class: 'asked', role: 'alert' }));
   show();
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -673,7 +786,13 @@ function promoteForm(h) {
       }
       body.video = f.video.value.trim();
     }
-    send('api/songs', { method: 'POST', body }, { table: 'holds', id: h.id });
+    const add = (check) => once(f, async () => {
+      const left = leaving(h.id);
+      const ask = (like) => question(f, like, 'Add anyway', () => add(false));
+      const song = await send('api/songs', { method: 'POST', body: { ...body, check } }, { table: 'holds', id: h.id, ask });
+      if (song) showAdded({ id: song.id, held: song.held || [], gone: [left] });
+    });
+    add(true);
   });
   return el('tr', { class: 'editing promoting' }, el('td', { colspan: 6 }, form));
 }
@@ -787,12 +906,16 @@ async function moveHold(id, where, refocus = false) {
   }
 }
 
-$('#add-hold').addEventListener('submit', async (e) => {
+async function addHold(check) {
+  const f = $('#add-hold');
+  const body = { title: f.title.value, artists: f.artists.value, genre: f.genre.value, note: f.note.value, check };
+  const ask = (like) => question(f, like, 'Hold anyway', () => once(f, () => addHold(false)), () => emptied(f));
+  if (await send('api/holds', { method: 'POST', body }, { ask })) emptied(f);
+}
+
+$('#add-hold').addEventListener('submit', (e) => {
   e.preventDefault();
-  const f = e.currentTarget;
-  if (await send('api/holds', { method: 'POST', body: { title: f.title.value, artists: f.artists.value, genre: f.genre.value, note: f.note.value } })) {
-    f.title.value = f.artists.value = f.note.value = f.genre.value = '';
-  }
+  once(e.currentTarget, () => addHold(true));
 });
 
 // On a phone the rows to add to fold into one button, to leave the screen to the list.
@@ -808,15 +931,50 @@ for (const opener of document.querySelectorAll('.opener')) {
 
 // ---- writing ----------------------------------------------------------------------------------------
 
-// [record] is the one a form is fixing: a save that lost a race with the bot keeps that form and
-// what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
+// What's typed in [form] looks like a song already there, or a hold ([like], the server's answer): a line
+// in it names that one, with [label] to go on all the same ([go]) and, where the form has none of its
+// own, Cancel ([cancel]). Changing anything in the form takes the question back.
+function question(form, like, label, go, cancel = null) {
+  const line = form.querySelector('.asked');
+  const song = 'day' in like;
+  const names = [like.title, like.artists, song && `Day ${like.day}`, like.genre].filter(Boolean).join(' · ');
+  line.replaceChildren(
+    el('span', { text: `${song ? 'Already in Songs' : 'Already on hold'}: ${names}` }),
+    el('button', { type: 'button', class: 'primary small', text: label, onclick: go }),
+    ...(cancel ? [el('button', { type: 'button', class: 'quiet small', text: 'Cancel', onclick: cancel })] : []));
+  form.addEventListener('input', () => line.replaceChildren(), { once: true });
+}
+
+// A row that adds, ready for the next.
+function emptied(form) {
+  for (const input of form.querySelectorAll('input, select')) input.value = '';
+  form.querySelector('.asked').replaceChildren();
+}
+
+// One save from a form at a time: a second tap on its button before the first was answered added twice.
+const saving = new WeakSet();
+async function once(form, save) {
+  if (saving.has(form)) return;
+  saving.add(form);
+  try { await save(); } finally { saving.delete(form); }
+}
+
+// [record] is the one a form is fixing: a save that lost a race with another device keeps that form
+// and what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
 // closed the form and threw the typing away. [table] and [id] name the record this is about, whose
-// row closes once it's done; a row open for another stays, with what's typed in it.
-async function send(path, opts, { table, id, record } = {}) {
+// row closes once it's done; a row open for another stays, with what's typed in it. [ask] is given
+// the song or hold a new one looks like, when the server asks about it and has saved nothing. The
+// server's answer comes back, or false when it didn't do what was asked.
+async function send(path, opts, { table, id, record, ask } = {}) {
+  let answer = false;
   try {
-    await api(path, opts);
+    answer = await api(path, opts) ?? true;
   } catch (err) {
     if (err instanceof Stop) return false;
+    if (err.status === 409 && ask && err.doc && err.doc.like) {
+      ask(err.doc.like);
+      return false;
+    }
     if (err.status === 412 && record && err.doc && err.doc.current) {
       record.updated = err.doc.current.updated;
       alert('Changed elsewhere. Save again to keep yours.');
@@ -828,7 +986,7 @@ async function send(path, opts, { table, id, record } = {}) {
   }
   if (table && openIn(table) === id) drop();
   await load();
-  return true;
+  return answer;
 }
 
 function change(table, record, body) {

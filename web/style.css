@@ -183,6 +183,20 @@ button.link {
   border-bottom: 1px solid var(--line);
 }
 
+/* The song just added, over the tabs, with Undo and Take off hold. */
+.added {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 6px 12px;
+  background: var(--head);
+  border-top: 1px solid var(--line);
+}
+.added span { min-width: 0; overflow-wrap: anywhere; }
+
 .sheets { flex: 1; min-height: 0; display: flex; }
 .tab { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
@@ -430,6 +444,23 @@ body.dragging-hold, body.dragging-hold * { cursor: grabbing; user-select: none; 
   align-items: center;
   padding: 2px 4px 6px;
 }
+
+/* What's typed looks like a song already there, or a hold: which one, and whether to go on. */
+.asked {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 3px 4px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.asked:empty { display: none; }
+.asked span { min-width: 0; overflow-wrap: anywhere; }
+.asked button.quiet { color: var(--text); }
 
 /* Add as a song: the song it will be, not the hold. A band in the genre's colour once one's picked,
    its fields with their labels, and a green frame where Fix has the blue one. */

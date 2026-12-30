@@ -1,4 +1,4 @@
-"""xrnins: the bot against a fake Telegram, the sheet import, and the page's API over HTTP.
+"""xrnins: the cover bot against a fake Telegram, the sheet import, and the page's API over HTTP.
 
 Every song and name here is made up. Run: python3 -m unittest test_xrnins (from server/).
 """
@@ -9,7 +9,6 @@ import email.parser
 import email.policy
 import gzip
 import hashlib
-import html
 import http.client
 import io
 import json
@@ -33,6 +32,13 @@ from unittest import mock
 import xrnins as x
 
 CHAT, USER = "100", 7
+SYDNEY = x.load_zone("Australia/Sydney")
+PNG = x.PNG_SIGNATURE + b"a made-up cover "
+
+
+def at(utc):
+    """A UTC time ("2026-11-18 15:00") as Sydney's clock reads it."""
+    return datetime.datetime.fromisoformat(utc + "+00:00").astimezone(SYDNEY)
 
 
 class FakeTelegram:
@@ -57,18 +63,9 @@ class FakeTelegram:
 
     def last_text(self):
         for m, p in reversed(self.calls):
-            if "text" in p and m != "answerCallbackQuery":
+            if "text" in p:
                 return p["text"]
         return None
-
-    def last_buttons(self):
-        for m, p in reversed(self.calls):
-            if "reply_markup" in p:
-                return [b["callback_data"] for row in p["reply_markup"]["inline_keyboard"] for b in row]
-        return []
-
-    def toasts(self):
-        return [p["text"] for m, p in self.calls if m == "answerCallbackQuery"]
 
 
 class CutShort:
@@ -90,149 +87,57 @@ class Base(unittest.TestCase):
         self.folder = tempfile.mkdtemp(prefix="xrnins-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = x.Store(os.path.join(self.folder, "data"))
+        self.addCleanup(self.store.db.close)
         self.tg = FakeTelegram()
-        self.bot = x.Bot(self.store, self.tg, CHAT)
-        self.next_id = 0
-
-    def say(self, text, chat=CHAT):
-        self.next_id += 1
-        self.bot.handle({"update_id": self.next_id, "message": {"message_id": self.next_id, "chat": {"id": int(chat)},
-                                                                "from": {"id": USER}, "text": text}})
-
-    def tap(self, data, chat=CHAT, msg=500):
-        self.next_id += 1
-        self.bot.handle({"update_id": self.next_id, "callback_query": {
-            "id": f"cb{self.next_id}", "data": data, "from": {"id": USER},
-            "message": {"message_id": msg, "chat": {"id": int(chat)}}}})
+        self.covers = x.Covers(self.store, self.tg, CHAT, os.path.join(self.folder, "covers"), SYDNEY)
 
     def song(self, title, artists, genre="VPOP", day=None):
         return self.store.add_song(title, artists, genre, day)
 
-    def titles(self):
-        return [s["title"] for s in self.store.songs()]
 
+class Matching(Base):
+    """What makes two songs one: code.gs's thresholds, which the song bot kept and the page asks by."""
 
-class Adding(Base):
-    def test_three_lines_add_a_song_on_the_next_day(self):
-        self.song("Old Song", "Someone", day=4)
-        self.say("Paper Lanterns\nThe Made Up Band\nj-pop")
-        added = self.store.songs()[-1]
-        self.assertEqual((added["title"], added["artists"], added["genre"], added["day"]),
-                         ("Paper Lanterns", "The Made Up Band", "JPOP", 5))
-        self.assertIn("✅ Đã thêm bài mới", self.tg.last_text())
-        self.assertIn("📅 Day 5 | JPOP", self.tg.last_text())
-        self.assertEqual(self.tg.last_buttons(), ["undo_" + x.ref_of(added)])
+    def alike(self, title, artists):
+        found = x.find_duplicate(title, artists, self.store.songs())
+        return found and found["title"]
 
-    def test_two_lines_ask_for_the_genre_then_a_tap_adds_it(self):
-        self.say("Night Bus\nAlex Example")
-        self.assertIn("Chọn Genre:", self.tg.last_text())
-        self.assertIn("add_INST", self.tg.last_buttons())
-        self.tap("add_INST")
-        self.assertEqual(self.titles(), ["Night Bus"])
-        self.assertEqual(self.store.songs()[0]["genre"], "INST")
-        self.assertIsNone(self.store.get_state(str(USER)))
-        self.tap("add_INST")  # the same button again: the moment has passed
-        self.assertEqual(self.tg.toasts()[-1], x.EXPIRED)
-        self.assertEqual(len(self.store.songs()), 1)
-
-    def test_one_line_asks_for_the_artist_first(self):
-        self.say("Lonely Title")
-        self.assertIn("Nhập Artist(s) cho", self.tg.last_text())
-        self.say("Some Singer")
-        self.assertIn("Chọn Genre:", self.tg.last_text())
-        self.tap("add_USUK")
-        self.assertEqual(self.store.songs()[0]["artists"], "Some Singer")
-
-    def test_a_question_left_unanswered_for_an_hour_lapses(self):
-        # Days after "Artist(s)?" went unanswered, a whole new song became that old title's artist.
-        self.say("Lonely Title")
-        later = x.now_ms() + (x.WAIT_KEEP_S + 5) * 1000
-        with mock.patch.object(x, "now_ms", return_value=later):
-            self.say("Fresh Song\nSomeone\nvpop")
-        self.assertEqual(self.titles(), ["Fresh Song"])
-        self.store.clear_state(str(USER))
-        self.say("/hold")
-        with mock.patch.object(x, "now_ms", return_value=x.now_ms() + (x.WAIT_KEEP_S + 5) * 1000):
-            self.say("Another\nSomeone\nkpop")
-        self.assertEqual((self.titles()[-1], self.store.holds()), ("Another", []))
-
-    def test_a_likely_duplicate_asks_first_and_can_be_added_anyway(self):
+    def test_a_likely_duplicate_is_the_song_already_there(self):
         self.song("Đường Về Nhà", "Ca Sĩ Mẫu")
-        self.say("Duong ve nha\nca si mau\nvpop")
-        self.assertIn("⚠️ Bài này có vẻ đã tồn tại", self.tg.last_text())
-        self.assertEqual(len(self.store.songs()), 1)
-        self.tap("force_add")
-        self.assertEqual(len(self.store.songs()), 2)
+        self.assertEqual(self.alike("Duong ve nha", "ca si mau"), "Đường Về Nhà")
+        self.assertEqual(self.alike("Đường Về Nhà (Remix)", "Ca Sĩ Mẫu, Alex Example"), None)  # one artist of two
+        self.assertIsNone(self.alike("Duong ve nha", "Someone Else"))
 
     def test_a_different_number_is_a_different_song(self):
         self.song("Journey Part 1", "Alex Example")
-        self.say("Journey Part 2\nAlex Example\nmisc")
-        self.assertEqual(len(self.store.songs()), 2)
+        self.assertIsNone(self.alike("Journey Part 2", "Alex Example"))
+
+    def test_a_near_miss_doesnt_hide_a_real_match(self):
+        self.song("Paper Lanterns", "Mai Linh")
+        self.song("Paper Lantern", "Mai Linh")
+        self.assertEqual(self.alike("paper lantern", "mai linh"), "Paper Lantern")
 
     def test_an_artist_takes_the_spelling_already_used(self):
         self.song("First", "VSTRA, Ca Sĩ Mẫu")
         self.song("Second", "VSTRA")
-        self.say("Third\nvstra\nkpop")
-        self.assertEqual(self.store.songs()[-1]["artists"], "VSTRA")
-        self.assertIn("bạn nhập: vstra", self.tg.last_text())
+        self.assertEqual(x.canonical_artists("vstra, ca si mau, New One", self.store.songs()), "VSTRA, Ca Sĩ Mẫu, New One")
 
-    def test_undo_removes_it_and_a_stale_button_finds_nothing(self):
-        self.say("Gone Soon\nSomeone\nmisc")
-        undo = self.tg.last_buttons()[0]
-        self.tap(undo)
-        self.assertEqual(self.titles(), [])
-        self.assertIn("🗑️ Đã hoàn tác", self.tg.last_text())
-        self.tap(undo)
-        self.assertIn("Không tìm thấy", self.tg.toasts()[-1])
+    def test_a_hold_of_a_song_already_there_or_held(self):
+        self.song("Kept", "Someone", day=9)
+        self.store.add_hold("Rainy Window", "", "")
+        songs, holds = self.store.songs(), self.store.holds()
+        self.assertEqual(x.find_hold_conflict("kept", "", songs, holds)["day"], 9)
+        self.assertIsNone(x.find_hold_conflict("Kept", "Alex Example", songs, holds))  # another's song of that name
+        self.assertEqual(x.find_hold_conflict("Rainy Window", "Alex Example", songs, holds)["id"], holds[0]["id"])
+        self.assertIsNone(x.find_hold_conflict("Sunny Window", "", songs, holds))
 
-    def test_a_button_for_a_song_since_renamed_does_nothing(self):
-        self.say("Before\nSomeone\nmisc")
-        undo = self.tg.last_buttons()[0]
-        s = self.store.songs()[0]
-        self.store.update("songs", s["id"], {"title": "After"})
-        self.tap(undo)
-        self.assertEqual(self.titles(), ["After"])
-
-    def test_a_mistyped_command_isnt_added_as_a_song(self):
-        self.say("/serch something")
-        self.assertEqual(self.titles(), [])
-        self.assertIn("Không có lệnh này", self.tg.last_text())
-
-    def test_a_command_that_only_starts_like_a_real_one_is_unknown(self):
-        # "/adds Em" passed startswith("/add"), missed the ^/add\b strip, and became a title.
-        for text in ("/adds Em", "/holdx Rain", "/searching day 2", "/statsx", "/cancelled"):
-            self.say(text)
-            self.assertIn("Không có lệnh này", self.tg.last_text(), text)
-        self.assertEqual((self.titles(), self.store.holds(), self.store.get_state(str(USER))), ([], [], None))
-        self.say("/ADD Night Bus\nAlex Example\nvpop")  # a real one, any case
-        self.say("/Hold\nLater")
-        self.assertEqual((self.titles(), [h["title"] for h in self.store.holds()]), (["Night Bus"], ["Later"]))
-
-    def test_html_in_a_title_is_escaped(self):
-        self.say("<b>&Co</b>\nA & B\nmisc")
-        self.assertIn("&lt;b&gt;&amp;Co&lt;/b&gt;", self.tg.last_text())
-
-    def test_a_line_longer_than_the_page_takes_is_refused(self):
-        # A pasted paragraph became a title the page's Fix couldn't save, and its reply passed
-        # Telegram's limit, so nothing was said at all.
-        self.say("x" * 201 + "\nSomeone\nvpop")
-        self.assertEqual(self.titles(), [])
-        self.assertEqual(self.tg.last_text(), f"⚠️ Tên bài dài hơn {x.MAX_TITLE} ký tự.")
-        self.say("Fine\n" + "a" * 301)
-        self.assertIn(f"Artist dài hơn {x.MAX_ARTISTS}", self.tg.last_text())
-        self.assertIsNone(self.store.get_state(str(USER)))
-        self.say("Lonely Title")
-        self.say("a" * 301)  # the answer to "Artist(s)?"
-        self.assertIn(f"Artist dài hơn {x.MAX_ARTISTS}", self.tg.last_text())
-        self.assertEqual(self.store.get_state(str(USER))["step"], "await_artist")
-        self.say("/cancel")
-        self.say("x" * 200 + "\nSomeone\nvpop")
-        self.assertEqual(self.titles(), ["x" * 200])
-
-    def test_a_hold_longer_than_the_page_takes_is_refused(self):
-        self.say("/hold Later\nSomeone\n" + "n" * 1001)
-        self.assertEqual(self.store.holds(), [])
-        self.assertEqual(self.tg.last_text(), f"⚠️ Ghi chú dài hơn {x.MAX_NOTE} ký tự.")
+    def test_only_the_closest_hold_and_its_copies_go_with_a_song(self):
+        for title in ("Rainy Windows", "Rainy Window", "rainy window", "Night Bus"):
+            self.store.add_hold(title, "", "")
+        self.assertEqual([h["title"] for h in x.holds_like("Rainy Window", self.store.holds())], ["Rainy Window", "rainy window"])
+        self.assertEqual([h["title"] for h in x.holds_like("Rainy Windowss", self.store.holds())], ["Rainy Windows"])
+        self.assertEqual(x.holds_like("Glass Garden", self.store.holds()), [])
+        self.assertEqual(x.holds_like("Glass Garden", []), [])
 
 
 class TelegramAnswers(unittest.TestCase):
@@ -254,7 +159,7 @@ class TelegramAnswers(unittest.TestCase):
         self.assertEqual(self.refusal("getUpdates")[1], [])
 
     def test_a_poll_that_didnt_reach_telegram_is_left_to_the_poller_too(self):
-        # A connection reset as it opened, about once an hour for each bot, wrote a "telegram
+        # A connection reset as it opened, about once an hour, wrote a "telegram
         # getUpdates: URLError" line that the next try made nothing of.
         reset = x.urllib.error.URLError(ConnectionResetError(104, "Connection reset by peer"))
         tg = x.Telegram("token")
@@ -267,7 +172,7 @@ class TelegramAnswers(unittest.TestCase):
 
     def test_an_answer_cut_short_is_no_answer(self):
         # A connection dropped part way through Telegram's answer raised http.client's
-        # IncompleteRead, which isn't an OSError, so nothing caught it: a reply to a song ended as
+        # IncompleteRead, which isn't an OSError, so nothing caught it: a reply ended as
         # "❌ CRASH LOG" in the chat, and a poll as the bot's "error" state.
         with mock.patch.object(x.urllib.request, "urlopen", return_value=CutShort()), mock.patch.object(x, "log") as logged:
             self.assertIsNone(x.Telegram("123:abc").call("sendMessage", {"chat_id": 1, "text": "hi"}))
@@ -275,8 +180,7 @@ class TelegramAnswers(unittest.TestCase):
                          ["telegram sendMessage: IncompleteRead: IncompleteRead(9 bytes read, 90 more expected)"])
 
     def test_a_refusal_cut_short_is_still_a_refusal(self):
-        # The connection dropping while a 502's page was read raised out of the call: the song had
-        # been added, and the chat got "❌ CRASH LOG" in place of its Undo button.
+        # The connection dropping while a 502's page was read raised out of the call.
         for cut in (ConnectionResetError(104, "Connection reset by peer"), TimeoutError("timed out"),
                     http.client.IncompleteRead(b"<html>", 90)):
             err = x.urllib.error.HTTPError("https://api.telegram.org/", 502, "Bad Gateway", {}, None)
@@ -295,7 +199,7 @@ class TelegramAnswers(unittest.TestCase):
         tg = x.Telegram("123:abc def")
         tg.base = "http://127.0.0.1:9"  # never reached: the URL is refused before anything connects
         with mock.patch.object(x, "log") as logged:
-            poller = x.Poller(store, x.Bot(store, tg, CHAT))
+            poller = x.Poller(store, x.Covers(store, tg, CHAT, folder, SYDNEY))
             at = [0.0]
             poller.clock = lambda: at[0]
             poller.once()
@@ -305,59 +209,6 @@ class TelegramAnswers(unittest.TestCase):
         self.assertIn("InvalidURL", said)
         self.assertNotIn("abc def", said)
         self.assertEqual(poller.status["state"], "unreachable")
-
-
-class Holding(Base):
-    def test_hold_then_add_it_and_clear_only_the_closest_hold(self):
-        self.say("/hold\n")
-        self.say("Rainy Window\nAlex Example\nfind the cover")
-        self.store.add_hold("Rainy Windows", "", "")
-        holds = self.store.holds()
-        self.assertEqual(len(holds), 2)
-        self.say("Rainy Window\nAlex Example\nusuk")
-        self.assertIn("đang nằm trong OnHold", self.tg.last_text())
-        unhold = self.tg.last_buttons()[1]
-        self.assertTrue(unhold.startswith("unhold_"))
-        self.tap(unhold)
-        self.assertEqual([h["title"] for h in self.store.holds()], ["Rainy Windows"])
-        self.assertIn("Đã dọn dẹp khỏi OnHold", self.tg.last_text())
-
-    def test_holding_a_song_already_added_asks_first(self):
-        self.song("Kept", "Someone", day=9)
-        self.say("/hold Kept")
-        self.assertIn("đã có trong Songs (Day 9 | VPOP)", self.tg.last_text())
-        self.assertEqual(self.store.holds(), [])
-        self.tap("force_hold")
-        self.assertEqual(len(self.store.holds()), 1)
-
-    def test_the_onhold_list_pages_deletes_with_a_confirmation_and_adds(self):
-        for i in range(10):
-            self.store.add_hold(f"Held {i}", "Someone" if i else "", "")
-        self.tap("stats_onhold")
-        self.assertIn("OnHold List (10 bài) — Trang 1/2", self.tg.last_text())
-        self.assertIn("holdp_1", self.tg.last_buttons())
-        first = x.ref_of(self.store.holds()[0])
-        self.tap(f"hdel_0_{first}")
-        self.assertIn("Bấm ✅ để xác nhận", self.tg.last_text())
-        self.tap(f"hdelok_0_{first}")
-        self.assertEqual(len(self.store.holds()), 9)
-        self.assertIn("Đã xoá khỏi OnHold: Held 0", self.tg.toasts()[-1])
-        self.tap(f"hdelok_0_{first}")  # gone already
-        self.assertIn("đã thay đổi", self.tg.toasts()[-1])
-        self.tap(f"hadd_0_{x.ref_of(self.store.holds()[0])}")
-        self.assertIn("Chọn Genre:", self.tg.last_text())
-
-
-    def test_a_held_song_with_its_genre_is_added_at_once(self):
-        self.store.add_hold("Paper Lanterns", "Mai Linh", "", "VPOP")
-        self.store.add_hold("Low Tide", "", "", "USUK")
-        self.tap("stats_onhold")
-        self.assertIn("👤 Mai Linh | VPOP", self.tg.last_text())
-        self.tap(f"hadd_0_{x.ref_of(self.store.holds()[0])}")
-        self.assertEqual([(s["title"], s["genre"]) for s in self.store.songs()], [("Paper Lanterns", "VPOP")])
-        self.assertIn("unhold_", " ".join(self.tg.last_buttons()))
-        self.tap(f"hadd_0_{x.ref_of(self.store.holds()[1])}")  # no artist yet: asked for, as before
-        self.assertIn("Nhập Artist(s)", self.tg.last_text())
 
 
 class OldHolds(unittest.TestCase):
@@ -378,6 +229,103 @@ class OldHolds(unittest.TestCase):
         self.assertEqual([h["title"] for h in x.Store(os.path.join(folder, "data")).holds()], ["Three", "Seven", "New"])
 
 
+class SongBotGone(unittest.TestCase):
+    """The song bot went in December 2026. A server that had it keeps every song and the cover bot, and
+    says nothing of it."""
+
+    TOKEN = "1234567890:made-up-song-bot-token"
+    # The tables as 1.6.1 made them.
+    OLD = """
+        CREATE TABLE songs(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, artists TEXT NOT NULL,
+            day INTEGER NOT NULL, genre TEXT NOT NULL, added INTEGER, updated INTEGER NOT NULL);
+        CREATE TABLE holds(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, artists TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '', added INTEGER, updated INTEGER NOT NULL,
+            genre TEXT NOT NULL DEFAULT '', pos INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE chat_state(user TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE TABLE searches(key TEXT PRIMARY KEY, query TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE youtube(song INTEGER PRIMARY KEY, video TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+            channel TEXT NOT NULL DEFAULT '', query TEXT NOT NULL DEFAULT '', manual INTEGER NOT NULL DEFAULT 0,
+            item TEXT NOT NULL DEFAULT '', skip INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+            at INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO songs VALUES(4, 'Paper Lanterns', 'Mai Linh', 7, 'VPOP', NULL, 11), (9, 'Low Tide', 'The Gulls', 8, 'USUK', 5, 12);
+        INSERT INTO holds VALUES(2, 'Rainy Window', '', 'slow', NULL, 13, 'JPOP', 2), (3, 'Third Rail', 'Ada', '', 6, 14, '', 1);
+        INSERT INTO youtube(song, video, manual, item) VALUES(4, 'madeup00001', 1, 'item1');
+        INSERT INTO chat_state VALUES('7', '{"step": "await_genre", "title": "Half Typed"}', 1);
+        INSERT INTO searches VALUES('abc', 'half remembered', 1);
+        INSERT INTO meta VALUES('offset', '43'), ('remind_hour', '21'), ('remind_day', '297'),
+            ('covers_offset', '31'), ('cover_day', '295'), ('yt_quota', '{"day": "2026-12-29", "used": 150}');
+    """
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="xrnins-gone-")
+        self.addCleanup(shutil.rmtree, self.folder)
+        os.makedirs(os.path.join(self.folder, "data"))
+        self.path = os.path.join(self.folder, "data", "xrnins.sqlite")
+        db = sqlite3.connect(self.path)
+        db.executescript(self.OLD)
+        db.close()
+
+    def everything(self, but=()):
+        db = sqlite3.connect(self.path)
+        self.addCleanup(db.close)
+        tables = [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name") if t not in but]
+        return {t: db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
+
+    def test_the_songs_the_holds_and_the_cover_bots_place_stay_as_they_were(self):
+        before = self.everything(but=("chat_state", "searches"))
+        before["meta"] = [row for row in before["meta"] if row[0] not in ("offset", "remind_hour", "remind_day")]
+        for _ in range(2):  # and again: a server is restarted
+            store = x.Store(os.path.join(self.folder, "data"))
+            self.assertEqual([h["title"] for h in store.holds()], ["Third Rail", "Rainy Window"])
+            self.assertEqual((store.meta("cover_day"), store.meta("covers_offset")), ("295", "31"))
+            store.db.close()
+        self.assertEqual(self.everything(), before)
+        # What xrnhub reads, by name, straight from the file.
+        db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT id, title, artists, day, genre, added FROM songs ORDER BY day, id").fetchall()[0],
+                         (4, "Paper Lanterns", "Mai Linh", 7, "VPOP", None))
+        self.assertEqual(db.execute("SELECT id, title, artists, note, added FROM holds ORDER BY id").fetchall()[0],
+                         (2, "Rainy Window", "", "slow", None))
+
+    def served(self, conf):
+        """serve() with [conf] as bot.json, up to where it would listen: (the threads it would start, the
+        log's lines, the status it would give)."""
+        config = os.path.join(self.folder, "bot.json")
+        with open(config, "w") as f:
+            json.dump(conf, f)
+        with open(os.path.join(self.folder, "users"), "w") as f:
+            f.write("alex:x\n")
+        was = x.Handler.app
+        self.addCleanup(setattr, x.Handler, "app", was)
+        args = mock.Mock(data=os.path.join(self.folder, "data"), config=config, users=os.path.join(self.folder, "users"),
+                         web=self.folder, host="127.0.0.1", port=0)
+        with mock.patch.object(x, "log") as logged, mock.patch.object(x.threading, "Thread") as thread, \
+                mock.patch.object(x, "Server"), mock.patch.object(x, "Telegram") as telegram:
+            x.serve(args)
+        self.addCleanup(x.Handler.app["store"].db.close)
+        handler = mock.Mock(app=x.Handler.app, route=lambda: "/api/status")
+        x.Handler.do_GET(handler)
+        return ([c.args[0] for c in telegram.call_args_list], [c.args[0] for c in logged.call_args_list],
+                thread.call_count, handler.send_json.call_args.args[0])
+
+    def test_its_token_in_bot_json_is_ignored_without_a_word(self):
+        tokens, lines, threads, status = self.served({"token": self.TOKEN, "chat": CHAT})
+        self.assertEqual((tokens, threads, status), ([], 0, {}))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("xrnins on http://"), lines)
+
+    def test_the_cover_bot_beside_it_starts_as_before(self):
+        tokens, lines, threads, status = self.served(
+            {"token": self.TOKEN, "chat": CHAT, "covers": {"token": "9876543210:made-up-cover-bot-token", "chat": "200"}})
+        self.assertEqual((tokens, threads), (["9876543210:made-up-cover-bot-token"], 2))  # its 2am sends and its poller
+        self.assertEqual((status["covers"]["bot"]["state"], status["covers"]["send"]["sent"]), ("starting", 295))
+        self.assertNotIn(self.TOKEN, json.dumps(status))
+        covers, poller = x.Handler.app["covers"]
+        self.assertEqual((covers.chat.id, poller.OFFSET), ("200", "covers_offset"))
+
+
 class Searching(Base):
     def setUp(self):
         super().setUp()
@@ -385,48 +333,49 @@ class Searching(Base):
         self.song("Remember Me", "Alex Example", "USUK", 2)
         self.song("Blue Hour", "Ca Sĩ Mẫu, Alex Example", "INST", 3)
 
+    def find(self, query):
+        """The titles [query] finds, in Songs and then in OnHold."""
+        songs, holds = self.store.songs(), self.store.holds()
+        found = x.search_songs(query, songs, holds)
+
+        def titles(rows, like):
+            return [next(r["title"] for r in rows if r["id"] == i) for i in sorted(like, key=lambda i: -like[i])]
+        return titles(songs, found["songs"]) + titles(holds, found["holds"])
+
     def test_a_word_matches_whole_words_only(self):
-        self.say("/search em")
-        text = self.tg.last_text()
-        self.assertIn("Em Của Ngày Hôm Qua", text)
-        self.assertNotIn("Remember Me", text)
+        self.assertEqual(self.find("em"), ["Em Của Ngày Hôm Qua"])
+
+    def test_a_slip_still_finds_it_the_closest_first(self):
+        self.store.add_hold("Remember Mee", "", "")
+        self.assertEqual(self.find("remembr me"), ["Remember Me", "Remember Mee"])
+        self.song("Remember Meg", "Someone", "USUK", 4)
+        self.assertEqual(self.find("remember meg")[:2], ["Remember Meg", "Remember Me"])
+        self.assertEqual(self.find("nothing like it"), [])
 
     def test_by_artist_by_day_and_by_genre(self):
-        self.say("/search ca si mau")
-        self.assertIn("Blue Hour", self.tg.last_text())
-        self.say("/search day 2")
-        self.assertIn("Remember Me", self.tg.last_text())
-        self.assertNotIn("%", self.tg.last_text())
-        self.say("/search instrumental")
-        self.assertIn("Blue Hour", self.tg.last_text())
+        self.store.add_hold("Rainy Window", "", "", "INST")
+        self.assertEqual(sorted(self.find("ca si mau")), ["Blue Hour", "Em Của Ngày Hôm Qua"])
+        self.assertEqual(self.find("Day 2"), ["Remember Me"])
+        self.assertEqual(self.find("day 26"), [])
+        self.assertEqual(self.find("instrumental"), ["Blue Hour", "Rainy Window"])
+        self.assertEqual(self.find("us-uk"), ["Remember Me"])
 
-    def test_the_bots_name_after_a_command_is_ignored(self):
-        self.say("/search@example_song_bot remember")
-        self.assertIn("Remember Me", self.tg.last_text())
-
-    def test_pages_turn_while_the_search_is_kept(self):
-        for i in range(8):
-            self.song(f"Mau Song {i}", "Ca Sĩ Mẫu", "VPOP", 10 + i)
-        self.say("/search vpop")
-        self.assertIn("(Trang 1/2)", self.tg.last_text())
-        turn = self.tg.last_buttons()[0]
-        self.tap(turn)
-        self.assertIn("(Trang 2/2)", self.tg.last_text())
-        with mock.patch.object(x, "now_ms", return_value=x.now_ms() + (x.SEARCH_KEEP_S + 5) * 1000):
-            self.tap(turn)
-        self.assertIn("đã hết hạn", self.tg.last_text())
+    def test_how_like_the_words_each_one_is(self):
+        held = self.store.add_hold("Remember Mee", "", "")["id"]
+        found = x.search_songs("remember mee", self.store.songs(), self.store.holds())
+        self.assertEqual((list(found["songs"]), found["holds"]), ([2], {held: 1}))
+        self.assertTrue(0.5 < found["songs"][2] < 1, found)
+        self.assertEqual(x.search_songs("day 2", self.store.songs(), self.store.holds()), {"songs": {2: 1}, "holds": {}})
 
     def test_a_second_search_reads_no_title_again(self):
         # Each song's title and artists, and the words searched for, were folded again for every
-        # song at every search, page turn and duplicate check.
+        # song at every search and duplicate check.
         for n in range(20):
             self.song(f"Mưa Đêm {n}", f"Ánh {n % 5}")
-        self.say("/search mưa đêm")
-        first = self.tg.last_text()
+        first = self.find("mưa đêm")
         real = x.unicodedata.normalize
         with mock.patch.object(x.unicodedata, "normalize", side_effect=real) as folded:
-            self.say("/search mưa đêm")
-        self.assertEqual(self.tg.last_text(), first)
+            self.assertEqual(self.find("mưa đêm"), first)
         self.assertEqual(folded.call_count, 0)
 
     def test_the_edits_between_two_strings_are_counted_as_the_script_did(self):
@@ -447,39 +396,6 @@ class Searching(Base):
                 made.append((a, rand.choice((a[:cut] + rand.choice(letters) + a[cut + 1:], a[cut:] + a[:cut]))))
         for a, b in made:
             self.assertEqual(x.levenshtein(a, b), cell_by_cell(a, b), (a, b))
-
-    def test_every_answer_fits_in_one_telegram_message(self):
-        # Telegram refuses a message over 4,096 characters, and the chat hears nothing. The OnHold
-        # list cut each note to 100; the search listed them whole, five a page, each up to 1,000.
-        for i in range(5):
-            self.store.add_hold(f"Paper Lanterns {i + 1}", "Alex Example", "n" * x.MAX_NOTE)
-        self.say("/search paper lanterns")
-        shown = html.unescape(re.sub(r"<[^>]+>", "", self.tg.last_text()))
-        self.assertIn("Paper Lanterns 1", shown)
-        self.assertLessEqual(len(shown), 4096)
-        # The longest search a message can hold, which finds nothing, said back whole.
-        self.say("/search " + "q" * (4096 - len("/search ")))
-        shown = html.unescape(re.sub(r"<[^>]+>", "", self.tg.last_text()))
-        self.assertIn("Không tìm thấy", shown)
-        self.assertLessEqual(len(shown), 4096)
-
-
-class Stats(Base):
-    def test_the_header_and_leaderboards(self):
-        for i in range(7):
-            self.song(f"V{i}", "Ca Sĩ Mẫu", "VPOP", i + 1)
-        self.song("Last", "Alex Example, Ca Sĩ Mẫu", "JPOP", 8)
-        self.store.add_hold("Waiting", "", "")
-        self.say("/stats")
-        self.assertIn("🎵 8 bài · 🔖 1 OnHold", self.tg.last_text())
-        self.assertIn("Day 8: <b>Last</b>", self.tg.last_text())
-        self.tap("stats_genre")
-        # 1 of 8 is 12.5%: JavaScript's Math.round makes it 13, Python's round() would say 12.
-        self.assertIn("2. JPOP       1 bài  13% ███", self.tg.last_text())
-        self.tap("stats_artist")
-        self.assertIn("1. Ca Sĩ Mẫu\n    ████████ 8 bài", self.tg.last_text())
-        self.tap("statg_JPOP")
-        self.assertIn("Artist Leaderboard — JPOP", self.tg.last_text())
 
 
 class FakeOEmbed:
@@ -502,92 +418,6 @@ class FakeOEmbed:
         return 400, {}
 
 
-class AddingFromALink(Base):
-    """A YouTube or YouTube Music link pasted to the bot: the song's title and artist read from its
-    video, which is the song's from the start."""
-
-    def setUp(self):
-        super().setUp()
-        self.addCleanup(self.store.db.close)
-        self.oembed = FakeOEmbed()
-        self.oembed.names = {"madeup00001": ("Mai Linh - Paper Lanterns (Official MV)", "Mai Linh Official"),
-                             "madeup00002": ("Low Tide", "The Gulls - Topic")}
-        self.bot.videos = x.VideoReader(http=self.oembed)
-
-    def tube(self, song):
-        return self.store.youtube_row(song["id"])
-
-    def test_a_link_offers_the_title_and_artist_asks_the_genre_and_keeps_the_video(self):
-        self.say("https://youtu.be/madeup00001?si=madeup")
-        said = self.tg.last_text()
-        self.assertIn("🎵 <b>Paper Lanterns</b>\n👤 Mai Linh\n▶ Mai Linh - Paper Lanterns (Official MV)", said)
-        self.assertIn("add_VPOP", self.tg.last_buttons())
-        self.assertEqual(self.titles(), [])
-        self.tap("add_VPOP")
-        song = self.store.songs()[0]
-        self.assertEqual((song["title"], song["artists"], song["genre"], song["day"]), ("Paper Lanterns", "Mai Linh", "VPOP", 1))
-        row = self.tube(song)
-        self.assertEqual((row["video"], row["manual"], row["name"], row["channel"], row["query"]),
-                         ("madeup00001", 1, "Mai Linh - Paper Lanterns (Official MV)", "Mai Linh Official", ""))
-        self.assertIn("✅ Đã thêm bài mới", self.tg.last_text())
-        self.assertIn("▶ Mai Linh - Paper Lanterns (Official MV)", self.tg.last_text())
-
-    def test_a_youtube_music_link_with_lines_after_it_adds_at_once(self):
-        self.say("https://music.youtube.com/watch?v=madeup00002&si=x\nLow Tide (Live)\nThe Gulls\nusuk")
-        song = self.store.songs()[0]
-        self.assertEqual((song["title"], song["artists"], song["genre"]), ("Low Tide (Live)", "The Gulls", "USUK"))
-        self.assertEqual(self.tube(song)["video"], "madeup00002")
-        self.say("/add https://youtu.be/madeup00001")
-        self.assertIn("<b>Paper Lanterns</b>", self.tg.last_text())
-
-    def test_lines_typed_while_the_genre_is_asked_put_the_guess_right_and_keep_the_video(self):
-        self.say("https://www.youtube.com/watch?v=madeup00001")
-        self.say("Paper Lanterns (Acoustic)\nMai Linh, Sam Sample")
-        self.assertIn("<b>Paper Lanterns (Acoustic)</b>\n👤 Mai Linh, Sam Sample\n▶", self.tg.last_text())
-        self.tap("add_VPOP")
-        song = self.store.songs()[0]
-        self.assertEqual((song["title"], song["artists"]), ("Paper Lanterns (Acoustic)", "Mai Linh, Sam Sample"))
-        self.assertEqual(self.tube(song)["video"], "madeup00001")
-        # Without a link first, the same lines are a new song, as they always were.
-        self.say("Another One\nAlex Example")
-        self.tap("add_VPOP")
-        self.assertIsNone(self.tube(self.store.songs()[-1]))
-
-    def test_a_link_to_no_video_adds_nothing(self):
-        self.say("https://www.youtube.com/@madeupchannel")
-        self.assertEqual(self.tg.last_text(), "⚠️ Link này không có video.")
-        self.say("https://youtu.be/madeup09999")
-        self.assertEqual(self.tg.last_text(), "⚠️ Không tìm thấy video này trên YouTube.")
-        self.say("Alex Example")  # no question is waiting: a new song, as ever
-        self.assertIn("Nhập Artist(s) cho:\n🎵 <b>Alex Example</b>", self.tg.last_text())
-        self.assertEqual(self.titles(), [])
-
-    def test_youtube_out_of_reach_asks_for_the_title_and_keeps_the_video(self):
-        self.oembed.answers["madeup00003"] = (0, {"error": {"message": "TimeoutError"}})
-        self.say("https://youtu.be/madeup00003")
-        self.assertEqual(self.tg.last_text(), "Nhập Tên bài ⏎ Artist(s) cho:\n▶ madeup00003")
-        self.say("Glass Garden\nAoi Sora\njpop")
-        song = self.store.songs()[0]
-        self.assertEqual((song["title"], song["artists"], song["genre"]), ("Glass Garden", "Aoi Sora", "JPOP"))
-        row = self.tube(song)
-        self.assertEqual((row["video"], row["manual"], row["name"]), ("madeup00003", 1, ""))  # the playlist reads its name
-
-    def test_a_video_already_a_songs_is_asked_about_first(self):
-        first = self.song("Paper Lanterns", "Mai Linh", day=4)
-        self.store.set_youtube(first["id"], video="madeup00001", manual=1)
-        self.say("https://youtu.be/madeup00001\nPaper Lanterns (Remix)\nMai Linh\nvpop")
-        self.assertIn("⚠️ Bài này có vẻ đã tồn tại", self.tg.last_text())
-        self.assertIn("📅 Day 4", self.tg.last_text())
-        self.tap("force_add")
-        added = self.store.songs()[-1]
-        self.assertEqual((added["title"], self.tube(added)["video"]), ("Paper Lanterns (Remix)", "madeup00001"))
-
-    def test_a_title_of_eleven_letters_isnt_taken_for_a_video(self):
-        self.say("Butterflies\nAlex Example\nvpop")
-        self.assertEqual(self.titles(), ["Butterflies"])
-        self.assertEqual(self.oembed.asked, [])
-
-
 class ReadingAVideo(unittest.TestCase):
     def test_a_videos_name_and_channel_give_the_title_and_artists(self):
         for name, channel, want in [
@@ -604,15 +434,6 @@ class ReadingAVideo(unittest.TestCase):
             ("Video Games", "Alex Example", ("Video Games", "Alex Example")),
         ]:
             self.assertEqual(x.song_from_video(name, channel), want, name)
-
-    def test_a_youtube_link_is_a_link_not_eleven_letters(self):
-        for text in ("https://youtu.be/madeup00001?si=x", "https://music.youtube.com/watch?v=madeup00001&si=1",
-                     "look: youtube.com/watch?v=madeup00001", "https://m.youtube.com/shorts/madeup00001"):
-            self.assertEqual(x.youtube_link(text), "madeup00001", text)
-        for text in ("https://www.youtube.com/@madeup", "https://www.youtube.com/playlist?list=PLmadeup0000001"):
-            self.assertEqual(x.youtube_link(text), "", text)
-        for text in ("Butterflies", "madeup00001", "https://example.com/watch?v=madeup00001"):
-            self.assertIsNone(x.youtube_link(text), text)
 
     def test_oembed_first_then_the_data_api_within_the_days_units(self):
         folder = tempfile.mkdtemp(prefix="xrnins-read-")
@@ -643,201 +464,127 @@ class ReadingAVideo(unittest.TestCase):
         self.assertEqual(reader.known("madeup00008"), {"video": "madeup00008"})
 
 
-class Reminding(Base):
-    """Once a day, at an hour the owner picks with /remind, the song bot says so if tomorrow has no song."""
-
-    def setUp(self):
-        super().setUp()
-        self.reminder = x.Reminder(self.store, self.bot, SYDNEY)
-        self.clock = mock.patch.object(self.bot, "now", return_value=at("2026-11-19 01:00"))  # noon on the 19th
-        self.clock.start()
-        self.addCleanup(self.clock.stop)
-
-    def reminders(self):
-        return [p["text"] for p in self.tg.sent("sendMessage") if p["text"].startswith("⏰ Day")]
-
-    def test_it_is_off_till_an_hour_is_picked(self):
-        self.assertEqual(self.reminder.tick(at("2026-11-19 10:00")), 60)
-        self.assertEqual(self.reminders(), [])
-
-    def test_at_the_hour_picked_it_says_tomorrow_has_no_song_once(self):
-        # 19 Nov is Day 295, so tomorrow is Day 296.
-        self.say("/remind 21")
-        self.assertEqual(self.store.meta("remind_hour"), "21")
-        self.assertIn("21:00", self.tg.last_text())
-        self.song("Today's", "Alex Example", day=295)
-        self.reminder.tick(at("2026-11-19 09:59"))  # 8:59pm in Sydney
-        self.assertEqual(self.reminders(), [])
-        self.reminder.tick(at("2026-11-19 10:00"))
-        self.assertEqual(self.reminders(), ["⏰ Day 296 chưa có bài."])
-        self.assertEqual(self.tg.sent("sendMessage")[-1]["chat_id"], CHAT)
-        self.reminder.tick(at("2026-11-19 10:01"))
-        self.reminder.tick(at("2026-11-19 12:30"))
-        self.assertEqual(len(self.reminders()), 1)
-        # The next evening, Day 297 has a song by then: nothing is said.
-        self.song("Tomorrow's", "Alex Example", day=296)
-        self.song("Day after", "Alex Example", day=297)
-        self.reminder.tick(at("2026-11-20 10:00"))
-        self.assertEqual(len(self.reminders()), 1)
-        self.assertEqual(self.store.meta("remind_day"), "297")
-
-    def test_a_server_that_was_off_at_the_hour_says_it_when_back_the_same_day(self):
-        self.say("/remind 21")
-        self.reminder.tick(at("2026-11-19 12:00"))  # 11pm
-        self.assertEqual(self.reminders(), ["⏰ Day 296 chưa có bài."])
-
-    def test_an_hour_already_past_today_starts_tomorrow(self):
-        with mock.patch.object(self.bot, "now", return_value=at("2026-11-19 11:30")):  # 10:30pm
-            self.say("/remind 21")
-        self.reminder.tick(at("2026-11-19 11:31"))
-        self.assertEqual(self.reminders(), [])
-        self.reminder.tick(at("2026-11-20 10:00"))
-        self.assertEqual(self.reminders(), ["⏰ Day 297 chưa có bài."])
-
-    def test_the_hour_is_picked_with_buttons_and_turned_off(self):
-        self.say("/remind")
-        self.assertIn("remind_21", self.tg.last_buttons())
-        self.assertIn("remind_off", self.tg.last_buttons())
-        self.assertEqual(len(self.tg.last_buttons()), 25)
-        self.tap("remind_7")
-        self.assertEqual(self.store.meta("remind_hour"), "7")
-        self.assertIn("07:00", self.tg.last_text())
-        self.tap("remind_off")
-        self.assertEqual(self.store.meta("remind_hour"), "")
-        self.reminder.tick(at("2026-11-19 22:00"))
-        self.assertEqual(self.reminders(), [])
-        self.say("/remind 25")
-        self.assertEqual(self.store.meta("remind_hour"), "")
-        self.say("/remind off")
-        self.assertEqual(self.store.meta("remind_hour"), "")
-
-    def test_telegram_out_of_reach_is_tried_again(self):
-        self.say("/remind 21")
-        self.tg.answers["sendMessage"] = None
-        self.assertEqual(self.reminder.tick(at("2026-11-19 10:00")), 300)
-        del self.tg.answers["sendMessage"]
-        self.reminder.tick(at("2026-11-19 10:05"))
-        self.assertEqual(self.reminders(), ["⏰ Day 296 chưa có bài."] * 2)  # the one that failed, then the one that went
-        self.reminder.tick(at("2026-11-19 10:06"))
-        self.assertEqual(len(self.reminders()), 2)
-
-    def test_with_no_chat_it_reminds_no_one(self):
-        bot = x.Bot(self.store, self.tg, "")
-        self.store.set_meta("remind_hour", 21)
-        self.assertEqual(x.Reminder(self.store, bot, SYDNEY).tick(at("2026-11-19 10:00")), 3600)
-        self.assertEqual(self.reminders(), [])
-
-
 class Guarding(Base):
-    def test_another_chat_is_ignored(self):
-        self.say("Sneaky\nSomeone\nvpop", chat="999")
-        self.tap("stats_genre", chat="999")
-        self.assertEqual(self.titles(), [])
-        self.assertEqual(self.tg.calls, [])
+    def say(self, text, chat):
+        with mock.patch.object(self.covers, "now", return_value=at("2026-11-19 01:00")):
+            self.covers.handle({"update_id": 1, "message": {"message_id": 1, "chat": {"id": int(chat)}, "from": {"id": USER}, "text": text}})
 
     def test_no_chat_in_bot_json_answers_no_one(self):
-        # An empty "chat" (Enter at the setup prompt, or the key lost) once let anyone add, list and delete.
-        self.bot = x.Bot(self.store, self.tg, "")
+        # An empty "chat" (Enter at the setup prompt, or the key lost) once let anyone in.
+        self.covers = x.Covers(self.store, self.tg, "", self.folder, SYDNEY)
         with mock.patch.object(x, "log") as logged:
-            self.say("Sneaky\nSomeone\nvpop", chat="999")
-            self.tap("stats_genre", chat="999")
-        self.assertEqual(self.titles(), [])
+            self.say("/sendnow please", chat="999")
         self.assertEqual(self.tg.calls, [])
         lines = [c.args[0] for c in logged.call_args_list]
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 1)
         self.assertIn('no "chat"', lines[0])
         self.assertIn("999", lines[0])
-        self.assertNotIn("Sneaky", " ".join(lines))  # what was sent stays out of the log
+        self.assertNotIn("please", lines[0])  # what was sent stays out of the log
 
     def test_the_status_says_when_no_chat_is_set(self):
-        poller = x.Poller(self.store, x.Bot(self.store, self.tg, " "))
+        poller = x.Poller(self.store, x.Covers(self.store, self.tg, " ", self.folder, SYDNEY))
         poller.once()
         self.assertEqual(poller.status["state"], "nochat")
 
     def test_messages_from_another_chat_are_logged_and_the_status_isnt_ok_till_its_own_chat_speaks(self):
         # A chat id that is a number, but another chat's, dropped every message as quietly as
         # "<your chat id>" did: nothing in the log, and the status said ok.
-        poller = x.Poller(self.store, self.bot)
+        poller = x.Poller(self.store, self.covers)
         message = lambda uid, chat, text: {"update_id": uid, "message": {  # noqa: E731
             "message_id": uid, "chat": {"id": chat}, "from": {"id": USER}, "text": text}}
-        self.tg.updates = [{"ok": True, "result": [message(5, 4242, "Song\nSomeone\nvpop")]},
+        self.tg.updates = [{"ok": True, "result": [message(5, 4242, "/sendnow please")]},
                            {"ok": True, "result": []}]
         with mock.patch.object(x, "log") as logged:
             poller.once()
             poller.once()  # an empty poll since doesn't make it ok again
-        self.assertEqual(self.titles(), [])
+        self.assertEqual((self.tg.sent("sendPhoto"), self.tg.sent("sendMessage")), ([], []))
         self.assertEqual(poller.status["state"], "otherchat")
         self.assertIn("chat 4242", poller.status["error"])
-        self.assertIn(f"in bot.json is {CHAT}", poller.status["error"])
+        self.assertIn(f'under "covers" in bot.json is {CHAT}', poller.status["error"])
         lines = [c.args[0] for c in logged.call_args_list]
-        self.assertIn(f'bot: update 5 from chat 4242 ignored: the "chat" in bot.json is {CHAT}', lines)
-        self.assertTrue(any(line.startswith("bot: otherchat: ") for line in lines), lines)
-        self.assertNotIn("Song", " ".join(lines))  # what was sent stays out of the log
+        self.assertIn(f'covers bot: update 5 from chat 4242 ignored: the "chat" under "covers" in bot.json is {CHAT}', lines)
+        self.assertTrue(any(line.startswith("covers bot: otherchat: ") for line in lines), lines)
+        self.assertNotIn("please", " ".join(lines))  # what was sent stays out of the log
         self.tg.updates = [{"ok": True, "result": [message(6, int(CHAT), "/start")]}]
         with mock.patch.object(x, "log"):
             poller.once()
         self.assertEqual(poller.status["state"], "ok")
 
-    def test_the_cover_bot_says_so_too(self):
-        covers = x.Covers(self.store, self.tg, CHAT, os.path.join(self.folder, "covers"), x.load_zone(x.COVER_ZONE))
-        poller = x.covers_poller(self.store, covers)
-        self.tg.updates = [{"ok": True, "result": [{"update_id": 3, "message": {
-            "message_id": 3, "chat": {"id": 4242}, "from": {"id": USER}, "text": "/sendnow"}}]}]
-        with mock.patch.object(x, "log") as logged:
-            poller.once()
-        self.assertEqual(poller.status["state"], "otherchat")
-        self.assertIn('under "covers" in bot.json', poller.status["error"])
-        self.assertIn("covers bot: update 3 from chat 4242 ignored", "\n".join(c.args[0] for c in logged.call_args_list))
-        self.assertEqual(self.tg.sent("sendPhoto"), [])
-
     def test_a_chat_that_isnt_a_chat_id_is_said_at_start_and_stays_in_the_status(self):
         # 18-21 Nov 2026: bot.json's "chat" held a pasted "<your chat id>". Any chat that wasn't empty
         # counted as set, so the bot ignored every message while its log and its status said ok.
         with mock.patch.object(x, "log") as logged:
-            poller = x.Poller(self.store, x.Bot(self.store, self.tg, "<your chat id>"))
+            poller = x.Poller(self.store, x.Covers(self.store, self.tg, "<your chat id>", self.folder, SYDNEY))
             started = poller.status["state"]
             self.tg.updates = [{"ok": True, "result": [{"update_id": 9, "message": {
-                "message_id": 1, "chat": {"id": int(CHAT)}, "from": {"id": USER}, "text": "Song\nSomeone\nvpop"}}]}]
+                "message_id": 1, "chat": {"id": int(CHAT)}, "from": {"id": USER}, "text": "/start"}}]}]
             poller.once()
         self.assertEqual((started, poller.status["state"]), ("badchat", "badchat"))
         self.assertIn('"<your chat id>"', poller.status["error"])
-        self.assertEqual(self.titles(), [])
+        self.assertEqual(self.tg.sent("sendMessage"), [])
         lines = [c.args[0] for c in logged.call_args_list]
-        self.assertTrue(lines[0].startswith("bot: badchat: "), lines)  # said once it starts, before any poll
-        self.assertIn(f"bot: update 9 from chat {CHAT} ignored", "\n".join(lines))
+        self.assertTrue(lines[0].startswith("covers bot: badchat: "), lines)  # said once it starts, before any poll
+        self.assertIn(f"covers bot: update 9 from chat {CHAT} ignored", "\n".join(lines))
 
     def test_a_chat_id_is_a_number_or_nothing(self):
         for chat in (CHAT, "-1001234567890", " 100 ", 100, -42):
-            self.assertIsNone(x.Chat(chat, "in bot.json", "bot").problem(), chat)
-        self.assertEqual(x.Chat("", "in bot.json", "bot").problem()[0], "nochat")
+            self.assertIsNone(x.Chat(chat).problem(), chat)
+        self.assertEqual(x.Chat("").problem()[0], "nochat")
         for chat in ("<your chat id>", "12 34", "-", "1-2", "@a_channel", "100.0", "+100", "1" * 21):
-            self.assertEqual(x.Chat(chat, "in bot.json", "bot").problem()[0], "badchat", chat)
+            self.assertEqual(x.Chat(chat).problem()[0], "badchat", chat)
 
-    def test_check_says_when_the_chat_isnt_a_chat_id(self):
+    def test_check_says_which_bot_which_chat_and_how_far_the_covers_go(self):
+        path = os.path.join(self.folder, "bot.json")
+        covers = os.path.join(self.folder, "data", "covers")
+        os.makedirs(covers)
+        with open(os.path.join(covers, "Day_90000.png"), "wb") as f:
+            f.write(PNG)
+        self.tg.answers = {"getMe": {"ok": True, "result": {"username": "example_story_bot"}},
+                           "getWebhookInfo": {"ok": True, "result": {"url": ""}}}
+
+        def check(conf, *more):
+            with open(path, "w") as f:
+                json.dump(conf, f)
+            out = io.StringIO()
+            with mock.patch.object(x, "Telegram", return_value=self.tg) as telegram, mock.patch("sys.stdout", out):
+                x.main(["check", "--config", path, *more])
+            return telegram.call_args.args[0], out.getvalue()
+
+        old = {"token": "song:token", "chat": "1"}  # the song bot's, from before
+        # With --covers too, as it was asked for when there were two bots.
+        for more in ([], ["--covers"]):
+            token, said = check({**old, "covers": {"token": "story:token", "chat": CHAT}}, "--data", os.path.join(self.folder, "data"), *more)
+            self.assertEqual(token, "story:token")
+            self.assertIn(f"Bot: @example_story_bot · answers {CHAT}\n", said)
+            self.assertIn("to Day 90000", said)
+        said = check({"covers": {"token": "story:token", "chat": "<your chat id>"}})[1]
+        self.assertIn('answers no one: the "chat" under "covers" in bot.json is "<your chat id>", which isn\'t a chat id', said)
+        self.assertIn("`xrnins.py covers-bot` sets it", said)
+        with self.assertRaises(SystemExit) as stopped:
+            check(old)
+        self.assertIn('no "covers" bot', str(stopped.exception))
+
+    def test_the_switch_from_the_script_moves_the_cover_bots_messages_and_lists_its_commands(self):
         path = os.path.join(self.folder, "bot.json")
         with open(path, "w") as f:
-            json.dump({"token": "song:token", "chat": "<your chat id>"}, f)
-        self.tg.answers = {"getMe": {"ok": True, "result": {"username": "example_song_bot"}},
-                           "getWebhookInfo": {"ok": True, "result": {"url": ""}}}
-        out = io.StringIO()
-        with mock.patch.object(x, "Telegram", return_value=self.tg), mock.patch("sys.stdout", out):
-            x.main(["check", "--config", path])
-        self.assertIn('answers no one: the "chat" in bot.json is "<your chat id>", which isn\'t a chat id', out.getvalue())
+            json.dump({"token": "song:token", "chat": "1", "covers": {"token": "story:token", "chat": CHAT}}, f)
+        for more in ([], ["--covers"]):
+            with mock.patch.object(x, "Telegram", return_value=self.tg) as telegram, mock.patch("sys.stdout", io.StringIO()):
+                x.main(["webhook-off", "--config", path, *more])
+            telegram.assert_called_once_with("story:token")
+            self.assertEqual([m for m, _ in self.tg.calls[-2:]], ["deleteWebhook", "setMyCommands"])
+            self.assertEqual([c["command"] for c in self.tg.calls[-1][1]["commands"]], ["sendnow", "start"])
 
     def test_a_crash_is_reported_in_the_chat(self):
-        with mock.patch.object(self.bot, "try_add", side_effect=RuntimeError("boom")):
-            self.say("A\nB\nvpop")
+        with mock.patch.object(self.covers, "settle", side_effect=RuntimeError("boom")), mock.patch.object(x, "log"):
+            self.say("/sendnow", CHAT)
         self.assertEqual(self.tg.last_text(), "❌ CRASH LOG:\nRuntimeError: boom")
-
-    def test_every_tapped_button_is_answered(self):
-        self.tap("something_old")
-        self.assertEqual(self.tg.toasts(), ["⚠️ Nút này đã cũ, hãy mở lại menu."])
 
 
 class Polling(Base):
-    def watched(self, make=None):
+    def watched(self):
         """A poller on a clock of the test's own, after a poll that worked: (poller, clock, lines)."""
-        poller = make() if make else x.Poller(self.store, self.bot)
+        poller = x.Poller(self.store, self.covers)
         at = [1000.0]
         poller.clock = lambda: at[0]
         patch = mock.patch.object(x, "log")
@@ -850,22 +597,19 @@ class Polling(Base):
 
     def test_a_lost_connection_the_next_try_mends_is_neither_said_nor_shown(self):
         # 27 Dec 2026: about once an hour a poll's connection was reset as it opened, the next one
-        # worked, and each time the log said "bot: unreachable" and then "bot: ok" a minute later,
-        # with the page's banner saying so between them. The same for the covers bot.
-        covers = x.Covers(self.store, self.tg, CHAT, os.path.join(self.folder, "covers"), x.load_zone(x.COVER_ZONE))
-        for make in (None, lambda: x.covers_poller(self.store, covers)):
-            with self.subTest(make=make):
-                poller, at, lines = self.watched(make)
-                before = lines()
-                for answer in (None, {"ok": False, "error_code": 502, "description": "Bad Gateway"}):
-                    self.tg.updates = [answer]
-                    self.assertEqual(poller.once(), 0, "tried again at once")
-                    self.assertEqual(poller.status["state"], "ok")
-                    at[0] += 1
-                    self.assertEqual(poller.once(), 0)
-                    self.assertEqual(poller.status["state"], "ok")
-                    at[0] += 3600
-                self.assertEqual(lines(), before)
+        # worked, and each time the log said "unreachable" and then "ok" a minute later,
+        # with the page's banner saying so between them.
+        poller, at, lines = self.watched()
+        before = lines()
+        for answer in (None, {"ok": False, "error_code": 502, "description": "Bad Gateway"}):
+            self.tg.updates = [answer]
+            self.assertEqual(poller.once(), 0, "tried again at once")
+            self.assertEqual(poller.status["state"], "ok")
+            at[0] += 1
+            self.assertEqual(poller.once(), 0)
+            self.assertEqual(poller.status["state"], "ok")
+            at[0] += 3600
+        self.assertEqual(lines(), before)
 
     def test_trouble_that_lasts_is_said_once_and_once_when_its_over(self):
         poller, at, lines = self.watched()
@@ -884,12 +628,12 @@ class Polling(Base):
         self.assertLessEqual(max(waits), 30)
         said = lines()[len(before):]
         self.assertEqual(len(said), 1, said)
-        self.assertRegex(said[0], r"^bot: (unreachable|refused): ")
+        self.assertRegex(said[0], r"^covers bot: (unreachable|refused): ")
         self.assertIn(poller.status["state"], ("unreachable", "refused"))
         poller.once()
         self.assertEqual(poller.status["state"], "ok")
         said = lines()[len(before):]
-        self.assertEqual(said[1:], ["bot: ok: back after 20 min"])
+        self.assertEqual(said[1:], ["covers bot: ok: back after 20 min"])
 
     def test_a_try_after_a_failure_doesnt_hold_so_its_known_at_once_that_its_back(self):
         # The state said unreachable for the whole 50 s of the poll that was, by then, connected.
@@ -904,20 +648,20 @@ class Polling(Base):
 
     def test_a_message_waiting_through_the_trouble_is_handled_once(self):
         poller, at, lines = self.watched()
-        self.store.set_meta("offset", 60)
+        self.store.set_meta("covers_offset", 60)
         self.tg.updates = [None, None, {"ok": True, "result": [
-            {"update_id": 60, "message": {"message_id": 1, "chat": {"id": 100}, "from": {"id": USER}, "text": "One\nA\nvpop"}}]}]
+            {"update_id": 60, "message": {"message_id": 1, "chat": {"id": 100}, "from": {"id": USER}, "text": "/start"}}]}]
         for _ in range(4):
             poller.once()
         self.assertEqual([p["offset"] for p in self.tg.sent("getUpdates")][-4:], [60, 60, 60, 61])
-        self.assertEqual(self.titles(), ["One"])
+        self.assertEqual(len(self.tg.sent("sendMessage")), 1)
 
     def test_a_refusal_that_wont_pass_is_said_at_once(self):
         poller, at, lines = self.watched()
         self.tg.updates = [{"ok": False, "error_code": 401, "description": "Unauthorized"}]
         self.assertEqual(poller.once(), 300)
         self.assertEqual(poller.status["state"], "refused")
-        self.assertEqual(lines()[-1], "bot: refused: 401: Unauthorized")
+        self.assertEqual(lines()[-1], "covers bot: refused: 401: Unauthorized")
 
     def test_a_poll_told_to_wait_waits_that_long(self):
         poller, at, lines = self.watched()
@@ -926,25 +670,25 @@ class Polling(Base):
         self.assertEqual(poller.once(), 21)
 
     def test_updates_are_handled_in_order_and_the_offset_kept(self):
-        poller = x.Poller(self.store, self.bot)
-        self.tg.updates = [{"ok": True, "result": [
-            {"update_id": 41, "message": {"message_id": 1, "chat": {"id": 100}, "from": {"id": USER}, "text": "One\nA\nvpop"}},
-            {"update_id": 42, "message": {"message_id": 2, "chat": {"id": 100}, "from": {"id": USER}, "text": "Two\nB\nvpop"}},
-        ]}]
+        poller = x.Poller(self.store, self.covers)
+        handled = []
+        self.covers.handle = lambda update: handled.append(update["update_id"])
+        self.tg.updates = [{"ok": True, "result": [{"update_id": 41, "message": {}}, {"update_id": 42, "message": {}}]}]
         self.assertEqual(poller.once(), 0)
-        self.assertEqual(self.titles(), ["One", "Two"])
-        self.assertEqual(self.store.meta("offset"), "43")
+        self.assertEqual(handled, [41, 42])
+        self.assertEqual(self.store.meta("covers_offset"), "43")
         poller.once()
         self.assertEqual(self.tg.sent("getUpdates")[-1]["offset"], 43)
 
     def test_an_update_that_crashes_is_not_handled_twice(self):
-        poller = x.Poller(self.store, self.bot)
-        self.tg.updates = [{"ok": True, "result": [{"update_id": 5, "message": {"chat": {"id": 100}}}]}]
-        poller.once()
-        self.assertEqual(self.store.meta("offset"), "6")
+        poller = x.Poller(self.store, self.covers)
+        self.tg.updates = [{"ok": True, "result": [{"update_id": 5, "message": {"text": 5, "chat": {"id": 100}}}]}]
+        with self.assertRaises(AttributeError):
+            poller.once()
+        self.assertEqual(self.store.meta("covers_offset"), "6")
 
     def test_a_webhook_still_set_is_said_plainly(self):
-        poller = x.Poller(self.store, self.bot)
+        poller = x.Poller(self.store, self.covers)
         self.tg.updates = [{"ok": False, "error_code": 409, "description": "Conflict: can't use getUpdates method while "
                                                                              "webhook is active; use deleteWebhook to delete the webhook first"}]
         self.assertEqual(poller.once(), 30)
@@ -953,21 +697,12 @@ class Polling(Base):
 
     def test_a_second_copy_of_the_bot_is_not_taken_for_the_webhook(self):
         # Telegram answers 409 to both; a copy left running under PID 1 was told to run webhook-off.
-        poller = x.Poller(self.store, self.bot)
+        poller = x.Poller(self.store, self.covers)
         self.tg.updates = [{"ok": False, "error_code": 409, "description": "Conflict: terminated by other getUpdates "
                                                                              "request; make sure that only one bot instance is running"}]
         self.assertEqual(poller.once(), 30)
         self.assertEqual(poller.status["state"], "twice")
         self.assertNotIn("webhook", poller.status["error"])
-
-
-SYDNEY = x.load_zone("Australia/Sydney")
-PNG = x.PNG_SIGNATURE + b"a made-up cover "
-
-
-def at(utc):
-    """A UTC time ("2026-11-18 15:00") as Sydney's clock reads it."""
-    return datetime.datetime.fromisoformat(utc + "+00:00").astimezone(SYDNEY)
 
 
 class Covering(unittest.TestCase):
@@ -977,6 +712,7 @@ class Covering(unittest.TestCase):
         self.folder = tempfile.mkdtemp(prefix="xrnins-covers-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.store = x.Store(os.path.join(self.folder, "data"))
+        self.addCleanup(self.store.db.close)
         self.dir = os.path.join(self.folder, "data", "covers")
         os.makedirs(self.dir)
         self.tg = FakeTelegram()
@@ -1231,87 +967,50 @@ class Covering(unittest.TestCase):
         self.covers.tick(at("2026-11-18 15:00"))
         self.assertEqual(self.photos(), ["Day 295's cover"])
 
-    def test_its_poller_keeps_its_own_place_and_names_its_own_switch(self):
-        self.store.set_meta("offset", 7)  # the song bot's
-        poller = x.covers_poller(self.store, self.covers)
+    def test_its_poller_keeps_its_place_and_names_the_switch(self):
+        poller = x.Poller(self.store, self.covers)
         self.tg.updates = [{"ok": True, "result": [{"update_id": 30, "message": {
             "message_id": 1, "chat": {"id": int(CHAT)}, "from": {"id": USER}, "text": "/start"}}]}]
         poller.once()
-        self.assertEqual((self.store.meta("covers_offset"), self.store.meta("offset")), ("31", "7"))
+        self.assertEqual(self.store.meta("covers_offset"), "31")
         self.tg.updates = [{"ok": False, "error_code": 409, "description": "Conflict: can't use getUpdates method while "
                                                                              "webhook is active; use deleteWebhook to delete the webhook first"}]
         poller.once()
-        self.assertIn("xrnins.py webhook-off --covers", poller.status["error"])
-
-    def test_a_covers_token_thats_the_song_bots_starts_nothing(self):
-        conf = {"token": "same", "chat": CHAT, "covers": {"token": "same", "chat": CHAT}}
-        with mock.patch.object(x, "log"), mock.patch.object(x.threading, "Thread") as thread:
-            self.assertIsNone(x.start_covers(self.store, conf, os.path.join(self.folder, "data"), "same"))
-        thread.assert_not_called()
+        self.assertIn("xrnins.py webhook-off", poller.status["error"])
 
 
 class CoverBotSetting(unittest.TestCase):
+    rest = {"token": "song:token", "chat": "1", "youtube": {"playlist": "PLmadeup0000001"}}  # the first two: the song bot's, from before
+
     def setUp(self):
         self.folder = tempfile.mkdtemp(prefix="xrnins-coverbot-")
         self.addCleanup(shutil.rmtree, self.folder)
         self.path = os.path.join(self.folder, "bot.json")
         with open(self.path, "w") as f:
-            json.dump({"token": "song:token", "chat": CHAT}, f)
+            json.dump(self.rest, f)
 
-    def test_it_goes_under_covers_and_keeps_the_song_bot(self):
+    def test_it_goes_under_covers_and_keeps_the_rest(self):
         x.set_covers_bot(self.path, " story:token ", f" {CHAT}\n")
         with open(self.path) as f:
-            self.assertEqual(json.load(f), {"token": "song:token", "chat": CHAT,
-                                            "covers": {"token": "story:token", "chat": CHAT}})
+            self.assertEqual(json.load(f), {**self.rest, "covers": {"token": "story:token", "chat": CHAT}})
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
 
-    def test_a_wrong_chat_or_the_song_bots_token_writes_nothing(self):
-        for token, chat in (("story:token", "me"), ("song:token", CHAT), ("", CHAT)):
+    def test_a_chat_that_isnt_a_chat_id_or_no_token_writes_nothing(self):
+        for token, chat in (("story:token", "me"), ("story:token", "<your chat id>"), ("story:token", ""), ("story:token", "12 34"),
+                            ("", CHAT)):
             with self.assertRaises(SystemExit):
                 x.set_covers_bot(self.path, token, chat)
         with open(self.path) as f:
-            self.assertNotIn("covers", json.load(f))
+            self.assertEqual(json.load(f), self.rest)
 
-
-class SongBotSetting(unittest.TestCase):
-    """`song-bot`, the song bot's setup: it asks for the token and the chat, as covers-bot does."""
-
-    def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="xrnins-songbot-")
-        self.addCleanup(shutil.rmtree, self.folder)
-        self.path = os.path.join(self.folder, "bot.json")
-
-    def test_it_writes_the_song_bot_and_keeps_the_cover_bot(self):
-        with open(self.path, "w") as f:
-            json.dump({"token": "old:token", "chat": "1", "covers": {"token": "story:token", "chat": CHAT}}, f)
-        x.set_song_bot(self.path, " song:token ", f" {CHAT}\n")
-        with open(self.path) as f:
-            self.assertEqual(json.load(f), {"token": "song:token", "chat": CHAT,
-                                            "covers": {"token": "story:token", "chat": CHAT}})
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
-
-    def test_a_first_bot_json_is_made_owner_only(self):
-        x.set_song_bot(self.path, "song:token", CHAT)
-        with open(self.path) as f:
-            self.assertEqual(json.load(f), {"token": "song:token", "chat": CHAT})
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
-
-    def test_a_chat_that_isnt_a_chat_id_or_the_cover_bots_token_writes_nothing(self):
-        with open(self.path, "w") as f:
-            json.dump({"covers": {"token": "story:token", "chat": CHAT}}, f)
-        for token, chat in (("song:token", "<your chat id>"), ("song:token", ""), ("song:token", "12 34"),
-                            ("story:token", CHAT), ("", CHAT)):
-            with self.assertRaises(SystemExit):
-                x.set_song_bot(self.path, token, chat)
-        with open(self.path) as f:
-            self.assertEqual(json.load(f), {"covers": {"token": "story:token", "chat": CHAT}})
-
-    def test_the_command_asks_for_both(self):
-        with mock.patch.object(x.getpass, "getpass", return_value="song:token"), \
+    def test_the_command_asks_for_both_and_makes_a_first_bot_json_owner_only(self):
+        path = os.path.join(self.folder, "new", "bot.json")
+        with mock.patch.object(x.getpass, "getpass", return_value="story:token"), \
                 mock.patch("builtins.input", return_value=CHAT), mock.patch("sys.stdout", io.StringIO()):
-            x.main(["song-bot", "--config", self.path])
-        with open(self.path) as f:
-            self.assertEqual(json.load(f), {"token": "song:token", "chat": CHAT})
+            x.main(["covers-bot", "--config", path])
+        with open(path) as f:
+            self.assertEqual(json.load(f), {"covers": {"token": "story:token", "chat": CHAT}})
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
 
 class CoverUpload(unittest.TestCase):
@@ -1499,7 +1198,7 @@ case "$*" in
 esac
 """,
         "pip": "#!/bin/sh\nexit 0\n",
-        # The bots' check at the end: never Telegram from here.
+        # The bot's check at the end: never Telegram from here.
         "python": '#!/bin/sh\necho "python $*" >> "$HOME/calls"\necho "Bot: @made_up_bot"\n',
     }
 
@@ -1608,7 +1307,7 @@ class DeployingToAPhone(APhone):
 
     def a_server(self):
         """A phone as an earlier run left it: the songs (the latest in the -wal file), the covers,
-        bot.json with both bots, and a page file the repo has since dropped."""
+        bot.json with the song bot's part still in it, and a page file the repo has since dropped."""
         data = os.path.join(self.home, "xrnins", "data")
         self.write(os.path.join(data, "xrnins.sqlite"), "the songs")
         self.write(os.path.join(data, "xrnins.sqlite-wal"), "the latest songs")
@@ -1636,10 +1335,9 @@ class DeployingToAPhone(APhone):
         self.assertEqual(json.loads(self.read(bot))["covers"]["token"], self.COVER_TOKEN)
         self.assertEqual(os.stat(bot).st_mode & 0o777, 0o600)
         self.assertEqual(sorted(os.listdir(self.service)), ["xrnins"])
-        # Both bots are checked.
-        program = f"{self.home}/xrnins/xrnins.py"
-        self.assertIn(f"python {program} check --config {bot}", self.phone_calls())
-        self.assertIn(f"python {program} check --covers --config {bot} --data {data}", self.phone_calls())
+        # The Daily Story Bot is checked, and nothing else.
+        checks = [c for c in self.phone_calls() if " check " in c]
+        self.assertEqual(checks, [f"python {self.home}/xrnins/xrnins.py check --config {bot} --data {data}"] * 2)
         did = said.split("What it did:")[1]
         for line in ("restarted xrnins with this program", "/health and /xrnins/health", "published /xrnins"):
             self.assertIn(line, did)
@@ -1658,6 +1356,14 @@ class DeployingToAPhone(APhone):
         self.assertEqual(code, 0, said)
         self.assertEqual(self.read(os.path.join(self.home, "funnel")).splitlines(), ["/xrnins http://127.0.0.1:5239"])
         self.assertIn("installed the xrnins service, on port 5239", said)
+        self.assertIn("No Daily Story Bot in ~/.config/xrnins/bot.json", said)
+
+    def test_a_bot_json_with_only_the_song_bot_asks_telegram_nothing(self):
+        self.write(os.path.join(self.home, ".config", "xrnins", "bot.json"), json.dumps({"token": self.SONG_TOKEN, "chat": "100"}))
+        code, said, _ = self.deploy("phone")
+        self.assertEqual(code, 0, said)
+        self.assertIn("No Daily Story Bot in ~/.config/xrnins/bot.json", said)
+        self.assertEqual([c for c in self.phone_calls() if c.startswith("python")], [])
 
     def test_failing_tests_change_nothing(self):
         with open(os.path.join(self.clone, "server", "test_xrnins.py"), "w") as f:
@@ -1731,12 +1437,6 @@ class Importing(Base):
         self.assertEqual(self.store.holds()[0]["note"], "check the key")
         self.assertEqual(self.store.next_day(), 3)  # days below 1 don't count, as in the script
         self.assertEqual(self.song("New", "X")["id"], 6)
-
-    def test_a_button_the_script_sent_still_works(self):
-        x.import_xlsx(self.store, self.sheet())
-        # The script's undo_<sheet row>_<hash of the title>.
-        self.tap(f"undo_3_{x.short_hash('Second', 8)}")
-        self.assertEqual(self.titles(), ["Early One", "After A Gap"])
 
     def test_it_wont_import_over_songs_without_being_told(self):
         x.import_xlsx(self.store, self.sheet())
@@ -2413,7 +2113,7 @@ class YouTubeSigningIn(unittest.TestCase):
         self.google.queue(x.YT_TOKEN_URL, (428, {"error": "authorization_pending"}), (403, {"error": "slow_down"}),
                           (200, {"access_token": "at", "refresh_token": "rt", "expires_in": 3599}))
 
-    def test_it_makes_a_playlist_and_keeps_the_bots(self):
+    def test_it_makes_a_playlist_and_keeps_the_rest(self):
         self.signed_in()
         self.google.queue(f"{x.YT_API}/playlists", (200, {"id": PLAYLIST}))
         self.login(["made-up-client.apps.googleusercontent.com", "", "", "unlisted"])
@@ -2521,7 +2221,7 @@ class Page(unittest.TestCase):
         with open(os.path.join(web, "index.html"), "w") as f:
             f.write("<!doctype html><title>xrnins</title>")
         cls.store = x.Store(os.path.join(cls.folder, "data"))
-        x.Handler.app = {"store": cls.store, "login": x.Login(users), "poller": None, "web": web}
+        x.Handler.app = {"store": cls.store, "login": x.Login(users), "web": web}
         x.FAIL_DELAY_S = 0
         cls.srv = x.Server(("127.0.0.1", 0), x.Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -2777,6 +2477,66 @@ class Page(unittest.TestCase):
         self.assertEqual((self.store.youtube_row(song["id"])["video"], self.store.youtube_row(song["id"])["name"]), ("madeup00002", ""))
         for bad in ("https://example.com/", 5, "x" * 501):
             self.assertEqual(self.call("POST", "/api/songs", {"title": "T", "artists": "A", "genre": "VPOP", "video": bad})[0], 400, bad)
+
+    def test_a_song_that_looks_like_one_already_there_is_asked_about_first(self):
+        there = self.store.add_song("Đường Về Nhà", "Ca Sĩ Mẫu", "VPOP", 4)
+        typed = {"title": "Duong ve nha", "artists": "ca si mau", "genre": "VPOP"}
+        status, doc = self.call("POST", "/api/songs", {**typed, "check": True})
+        self.assertEqual((status, doc["like"]), (409, there))
+        self.assertEqual(len(self.store.songs()), 1)
+        # Added anyway; and by a page from before, which knows no "check".
+        self.assertEqual(self.call("POST", "/api/songs", {**typed, "check": False})[0], 201)
+        self.assertEqual(self.call("POST", "/api/songs", typed)[0], 201)
+        status, song = self.call("POST", "/api/songs", {**typed, "title": "Duong ve nha 2", "check": True})
+        self.assertEqual((status, song["artists"]), (201, "Ca Sĩ Mẫu"))  # another number, another song
+
+    def test_a_video_already_a_songs_is_asked_about_first(self):
+        there = self.store.add_song("Paper Lanterns", "Mai Linh", "VPOP", 4)
+        self.store.set_youtube(there["id"], video="madeup00001", manual=1)
+        gone = self.store.add_song("Deleted Since", "Someone", "VPOP", 5)
+        self.store.set_youtube(gone["id"], video="madeup00002", manual=1)
+        self.store.delete("songs", gone["id"])
+        self.addCleanup(self.store.drop_youtube, there["id"])
+        self.addCleanup(self.store.drop_youtube, gone["id"])
+        typed = {"title": "Something Else", "artists": "Someone", "genre": "VPOP", "check": True}
+        status, doc = self.call("POST", "/api/songs", {**typed, "video": "https://youtu.be/madeup00001"})
+        self.assertEqual((status, doc["like"]["id"]), (409, there["id"]))
+        status, song = self.call("POST", "/api/songs", {**typed, "video": "https://youtu.be/madeup00002"})
+        self.assertEqual((status, song["title"]), (201, "Something Else"))
+        self.store.drop_youtube(song["id"])
+
+    def test_a_hold_already_held_or_a_song_is_asked_about_first(self):
+        song = self.store.add_song("Kept", "Someone", "VPOP", 9)
+        self.assertEqual(self.call("POST", "/api/holds", {"title": "kept", "check": True}), (409, {
+            "error": "looks like one already there", "like": song}))
+        held = self.call("POST", "/api/holds", {"title": "Rainy Window", "artists": "Ada", "check": True})[1]
+        status, doc = self.call("POST", "/api/holds", {"title": "Rainy  window", "check": True})
+        self.assertEqual((status, doc["like"]), (409, held))
+        self.assertEqual(len(self.store.holds()), 1)
+        self.assertEqual(self.call("POST", "/api/holds", {"title": "Rainy window"})[0], 201)
+        # A song on hold isn't "already there" when it's added: that's what a hold is for.
+        self.assertEqual(self.call("POST", "/api/songs", {"title": "Rainy Window", "artists": "Ada", "genre": "VPOP", "check": True})[0], 201)
+
+    def test_a_song_added_says_which_holds_it_may_be(self):
+        self.store.add_hold("Rainy Night", "Ada", "")
+        held = [self.store.add_hold(title, "", "")["id"] for title in ("Rainy Window", "rainy window")]
+        one = {"title": "Rainy  Window", "artists": "Ada", "genre": "VPOP"}
+        status, song = self.call("POST", "/api/songs", one)
+        self.assertEqual((status, song["held"]), (201, held))
+        self.assertEqual(self.call("POST", "/api/songs", {**one, "title": "Something Else"})[1]["held"], [])
+        # Added from a hold, that one has gone, and a copy of it is still there to be taken off.
+        self.assertEqual(self.call("POST", "/api/songs", {**one, "fromHold": held[0]})[1]["held"], held[1:])
+
+    def test_words_to_find_are_looked_up_for_the_owner(self):
+        song = self.store.add_song("Paper Lanterns", "Mai Linh", "VPOP", 4)
+        held = self.store.add_hold("Paper Lantern", "", "")
+        status, doc = self.call("GET", "/api/search?find=papr%20lanterns")
+        self.assertEqual((status, list(doc["songs"]), list(doc["holds"])), (200, [str(song["id"])], [str(held["id"])]))
+        self.assertEqual(self.call("GET", "/api/search?find=day%204")[1], {"songs": {str(song["id"]): 1}, "holds": {}})
+        for words in ("", "%20", "a" * 101):
+            self.assertEqual(self.call("GET", f"/api/search?find={words}")[0], 400, words)
+        self.assertEqual(self.call("GET", "/api/search?find=paper", user="guest")[0], 403)
+        self.assertEqual(self.call("GET", "/api/search?find=paper", user=None)[0], 401)
 
     def test_a_hold_keeps_a_genre_or_none(self):
         status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "Someone", "genre": "j-pop", "note": ""})
@@ -3062,11 +2822,11 @@ class Page(unittest.TestCase):
 
     def test_the_status_says_how_the_cover_bot_is_doing(self):
         covers = x.Covers(self.store, FakeTelegram(), CHAT, os.path.join(self.folder, "covers"), SYDNEY)
-        x.Handler.app["covers"] = (covers, x.covers_poller(self.store, covers))
+        x.Handler.app["covers"] = (covers, x.Poller(self.store, covers))
         self.addCleanup(x.Handler.app.pop, "covers")
         covers.note("missing", "no Day_295.png")
         code, doc = self.call("GET", "/api/status")
-        self.assertEqual((code, doc["state"]), (200, "off"))
+        self.assertEqual((code, list(doc)), (200, ["covers"]))  # nothing of a song bot
         self.assertEqual((doc["covers"]["send"]["state"], doc["covers"]["bot"]["state"]), ("missing", "starting"))
         # The day due by now and the last cover there is, so the page can say it's behind or running out.
         os.makedirs(covers.folder, exist_ok=True)
@@ -3335,7 +3095,7 @@ class SharedLoginTest(unittest.TestCase):
         self.write("users", "alex:" + bcrypt.hashpw(b"secret", bcrypt.gensalt(4)).decode() + "\n")
         self.token, entry = self.a_token()
         self.write("device-tokens.json", json.dumps({"tokens": [entry]}))
-        self.write("bot.json", "{}")  # no bot token: the page runs, the bot doesn't
+        self.write("bot.json", "{}")  # no bot: the page runs
 
     def write(self, name, text):
         with open(os.path.join(self.dir, name), "w") as f:

@@ -26,6 +26,9 @@ const WEB = new URL('../web/', import.meta.url).pathname;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 let db; // what it holds
 let down; // null, or the status it answers every write with, and an empty body: a proxy whose server is gone
+let video; // what it reads from a YouTube link, or the promise of it
+let near; // what it says is like the words it's asked for; null for a server that has no such thing
+let searches; // those words
 let writes; // the writes it was sent, [method, path, body]
 
 const song = (id, title, artists, day, genre) => ({ id, title, artists, day, genre, updated: 1 });
@@ -37,6 +40,9 @@ function fresh() {
     holds: [hold(1, 'Tin Robot', 'Bitwise', '', ''), hold(2, 'Night Bus', 'Ada', 'USUK', 'live one'), hold(3, 'Snow Day', 'Ben', '', '')],
   };
   down = null;
+  video = {};
+  near = null;
+  searches = [];
   writes = [];
 }
 
@@ -49,16 +55,33 @@ const api = createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
     return res.end(readFileSync(file));
   }
-  if (req.method === 'GET') return answer(200, path === 'api/data' ? { ...db, nextDay: 1 + Math.max(...db.songs.map((s) => s.day)) } : { state: 'ok' });
+  if (path === 'api/video') return answer(200, await video);
+  if (path === 'api/search') {
+    searches.push(new URL(req.url, 'http://x').searchParams.get('find'));
+    return near ? answer(200, near) : answer(404, { error: 'not found' });
+  }
+  if (req.method === 'GET') return answer(200, path === 'api/data' ? { ...db, nextDay: 1 + Math.max(...db.songs.map((s) => s.day)) } : {});
   let text = '';
   for await (const part of req) text += part;
   const body = text ? JSON.parse(text) : null;
   writes.push([req.method, path, body]);
   if (down) return answer(down);
   const [, table, id, move] = path.split('/');
-  if (move) return answer(200, { holds: db.holds });
-  if (req.method === 'POST') db[table].push({ id: 10 + writes.length, note: '', day: 9, ...body, updated: 1 });
-  else if (req.method === 'DELETE') db[table] = db[table].filter((it) => it.id !== Number(id));
+  if (move) {
+    const it = db.holds.find((h) => h.id === Number(id));
+    db.holds = db.holds.filter((h) => h !== it);
+    db.holds.splice(db.holds.findIndex((h) => h.id === body.before), 0, it);
+    return answer(200, { holds: db.holds });
+  }
+  const like = body?.check && [...db.songs, ...(table === 'holds' ? db.holds : [])].find((it) => it.title.toLowerCase() === body.title.toLowerCase());
+  if (like) return answer(409, { error: 'looks like one already there', like });
+  if (req.method === 'POST') {
+    const { check, fromHold, ...it } = { id: 10 + writes.length, ...(table === 'songs' ? { day: 9 } : { note: '' }), ...body, updated: 1 };
+    db[table].push(it);
+    db.holds = db.holds.filter((h) => h.id !== fromHold);
+    return answer(201, table === 'songs' ? { ...it, held: db.holds.filter((h) => h.title === it.title).map((h) => h.id) } : it);
+  }
+  if (req.method === 'DELETE') db[table] = db[table].filter((it) => it.id !== Number(id));
   else db[table] = db[table].map((it) => (it.id === Number(id) ? { ...it, ...body, updated: it.updated + 1 } : it));
   return answer(200, {});
 });
@@ -71,6 +94,8 @@ async function openBrowser() {
   const profile = mkdtempSync(join(tmpdir(), 'xrnins-chrome-'));
   const proc = spawn(CHROME, [...(CHROME.endsWith('headless-shell') ? [] : ['--headless=new']), '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--disable-background-networking', '--disable-component-update', '--disable-sync',
+    // Headless on a machine with no mouse says it has none: the page is a laptop's unless a test says a phone.
+    '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
     '--disable-gpu', '--window-size=1000,800', 'about:blank'], { stdio: 'ignore', env: { ...process.env, XDG_RUNTIME_DIR: profile, DBUS_SESSION_BUS_ADDRESS: 'disabled:' } });
   const gone = new Promise((r) => { proc.once('exit', r); });
   stop = async () => { proc.kill('SIGKILL'); await gone; await pause(300); rmSync(profile, { recursive: true, force: true, maxRetries: 10 }); };
@@ -230,10 +255,173 @@ test("a new song's genre is picked, never the list's first by default", { skip }
   await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
   await click('#add-song button');
   await until('document.querySelectorAll("#songs tr.rec").length === 4', 'the song');
-  assert.deepEqual(writes, [['POST', 'api/songs', { title: 'Third Rail', artists: 'Ada', genre: 'USUK' }]]);
+  assert.deepEqual(writes, [['POST', 'api/songs', { title: 'Third Rail', artists: 'Ada', genre: 'USUK', check: true }]]);
   // The next one starts without a genre too, as a new hold does.
   assert.equal(await value('#add-song [name=genre]'), '');
   assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a song that looks like one already there is asked about, and nothing is added till the answer', { skip }, async () => {
+  const typed = async () => {
+    await type('#add-song [name=title]', 'low tide');
+    await type('#add-song [name=artists]', 'The Gulls');
+    await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+    await click('#add-song button.primary');
+    await until(`${q('#add-song .asked')}.textContent`, 'the question');
+  };
+  await click('[data-tab=songs]');
+  await typed();
+  assert.equal(await run(`${q('#add-song .asked span')}.textContent`), 'Already in Songs: Low Tide · The Gulls · Day 2 · USUK');
+  assert.equal(db.songs.length, 3);
+  assert.equal(await value('#add-song [name=title]'), 'low tide');
+  // Put right, it's no longer the question's: it goes, and Add asks afresh.
+  await type('#add-song [name=title]', 'Low Tide at Night');
+  assert.equal(await run(`${q('#add-song .asked')}.textContent`), '');
+  await type('#add-song [name=title]', '');
+  await typed();
+  await click('#add-song .asked button.quiet');
+  assert.deepEqual([await value('#add-song [name=title]'), await value('#add-song [name=artists]'), await run(`${q('#add-song .asked')}.textContent`)], ['', '', '']);
+  await typed();
+  // Two taps on it add it once.
+  await run(`const go = ${q('#add-song .asked button.primary')}; go.click(); go.click()`);
+  await until('document.querySelectorAll("#songs tr.rec").length === 4', 'the song');
+  await pause(100);
+  assert.equal(db.songs.length, 4);
+  assert.deepEqual([await value('#add-song [name=title]'), await run(`${q('#add-song .asked')}.textContent`)], ['', '']);
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a hold already held is asked about, and so is a held song made a song twice', { skip }, async () => {
+  await click('[data-tab=holds]');
+  await type('#add-hold [name=title]', 'tin robot');
+  await click('#add-hold button.primary');
+  await until(`${q('#add-hold .asked')}.textContent`, 'the question');
+  assert.equal(await run(`${q('#add-hold .asked span')}.textContent`), 'Already on hold: Tin Robot · Bitwise');
+  assert.equal(db.holds.length, 3);
+  await click('#add-hold .asked button.primary');
+  await until('document.querySelectorAll("#holds tr.rec").length === 4', 'the hold');
+  assert.equal(await value('#add-hold [name=title]'), '');
+  db.songs.push(song(4, 'Night Bus', 'Ada', 4, 'USUK'));
+  await click(`#holds button[aria-label='Add "Night Bus" as a song']`);
+  await click('form.promote button.primary');
+  await until(`${q('form.promote .asked')}.textContent`, 'the question');
+  assert.equal(await run(`${q('form.promote .asked span')}.textContent`), 'Already in Songs: Night Bus · Ada · Day 4 · USUK');
+  await click('form.promote .asked button.primary');
+  await until(`!${q('form.promote')}`, 'the song');
+  assert.equal(db.songs.length, 5);
+  assert.deepEqual(writes.at(-1)[2], { title: 'Night Bus', artists: 'Ada', genre: 'USUK', fromHold: 2, check: false });
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a song just added is named with Undo, and the same song on hold can go with it', { skip }, async () => {
+  const add = async (title, artists) => {
+    await type('#add-song [name=title]', title);
+    await type('#add-song [name=artists]', artists);
+    await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+    await click('#add-song button.primary');
+    await until(`!${q('#added')}.hidden && ${q('#added')}.textContent.includes(${JSON.stringify(title)})`, 'the song named');
+  };
+  const shown = () => run(`[...${q('#added')}.children].map((it) => it.textContent)`);
+  const press = async (label) => { await run(`[...${q('#added')}.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`); };
+  await click('[data-tab=songs]');
+  await add('Third Rail', 'Ben');
+  assert.deepEqual(await shown(), ['Added: Day 9 · Third Rail · Ben', 'Undo']);
+  await press('Undo');
+  await until(`${q('#added')}.hidden`, 'it gone');
+  assert.deepEqual(db.songs.map((s) => s.title), ['Paper Lanterns', 'Low Tide', 'Glass Garden']);
+
+  await add('Night Bus', 'Ada');
+  assert.deepEqual(await shown(), ['Added: Day 9 · Night Bus · Ada', 'Undo', 'On hold: Night Bus · Ada', 'Take off hold']);
+  await press('Take off hold');
+  await until(`${q('#added')}.children.length === 2`, 'the hold gone');
+  assert.deepEqual(db.holds.map((h) => h.title), ['Tin Robot', 'Snow Day']);
+  await press('Undo');
+  await until(`${q('#added')}.hidden`, 'it gone');
+  assert.deepEqual(db.holds.map((h) => [h.title, h.genre, h.note]), [['Tin Robot', '', ''], ['Night Bus', 'USUK', 'live one'], ['Snow Day', '', '']]);
+  assert.equal(db.songs.length, 3);
+
+  // A hold added as a song goes back on hold, in its place. With the server away for a moment, Undo
+  // is there to be pressed again, and puts it back once.
+  await click('[data-tab=holds]');
+  await click(`#holds button[aria-label='Add "Night Bus" as a song']`);
+  await click('form.promote button.primary');
+  await until(`!${q('#added')}.hidden`, 'the song named');
+  assert.deepEqual([db.holds.length, db.songs.length], [2, 4]);
+  down = 502;
+  await press('Undo');
+  await until('true', 'the answer');
+  await pause(100);
+  assert.deepEqual(page.asked, ['Not saved. Check the connection.']);
+  down = null;
+  await press('Undo');
+  await until(`${q('#added')}.hidden`, 'it gone');
+  assert.deepEqual(db.holds.map((h) => h.title), ['Tin Robot', 'Night Bus', 'Snow Day']);
+  assert.equal(db.songs.length, 3);
+  assert.deepEqual(page.errors, []);
+});
+
+test('words found in nothing are looked up, once, and what is like them shows on every tab', { skip }, async () => {
+  const titles = (table) => run(`[...document.querySelectorAll('#${table} tr.rec')].map((r) => r.cells[${table === 'holds' ? 1 : 0}].firstChild.textContent)`);
+  await click('[data-tab=songs]');
+  await type('#find', 'low');
+  await until('document.querySelectorAll("#songs tr.rec").length === 1', 'Find');
+  assert.deepEqual(searches, []);
+  near = { songs: { 2: 0.9, 3: 0.6 }, holds: { 3: 0.7 } };
+  await type('#find', ' lwo tide ');
+  await until('document.querySelectorAll("#songs tr.rec").length === 2', 'what is like it');
+  assert.deepEqual([await titles('songs'), searches], [['Low Tide', 'Glass Garden'], ['lwo tide']]);
+  await click('[data-tab=holds]');
+  assert.deepEqual([await titles('holds'), searches], [['Snow Day'], ['lwo tide']]);
+  // From a server that has no such thing, nothing is found, as before.
+  near = null;
+  await type('#find', 'nothing like it');
+  await until(`${q('#holds tr.empty')}`, 'nothing');
+  await pause(100);
+  assert.deepEqual([searches, page.asked, page.errors], [['lwo tide', 'nothing like it'], [], []]);
+});
+
+test('a link still being read is not added as a title', { skip }, async () => {
+  let read;
+  video = new Promise((r) => { read = r; });
+  await click('[data-tab=songs]');
+  await type('#add-song [name=artists]', 'Ada');
+  await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+  await type('#add-song [name=title]', 'https://youtu.be/madeup00001');
+  await click('#add-song button.primary');
+  await pause(100);
+  assert.deepEqual(writes, []);
+  read({ video: 'madeup00001', name: 'Ada - Third Rail (MV)', channel: 'Ada', title: 'Third Rail', artists: 'Ada' });
+  await until(`${q('#add-song [name=title]')}.value === 'Third Rail'`, 'the title');
+  await click('#add-song button.primary');
+  await until(`!${q('#added')}.hidden`, 'the song');
+  assert.deepEqual(writes.map((w) => w[2]), [{ title: 'Third Rail', artists: 'Ada', genre: 'USUK', check: true, video: 'madeup00001' }]);
+  assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('on a phone the keyboard stays away from the song just added; with a mouse the next is typed at once', { skip }, async () => {
+  const add = async (title) => {
+    await type('#add-song [name=artists]', 'Ada');
+    await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+    await type('#add-song [name=title]', title);
+    await run(`${q('#add-song')}.requestSubmit()`); // Enter, with the title still in focus
+    await until(`${q('#added')}.textContent.includes(${JSON.stringify(title)}) && !${q('#add-song [name=title]')}.value`, 'the song');
+    return run('document.activeElement.name ?? null');
+  };
+  await click('[data-tab=songs]');
+  assert.equal(await add('Third Rail'), 'title');
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 393, height: 760, deviceScaleFactor: 1, mobile: true });
+  await page.call('Emulation.setTouchEmulationEnabled', { enabled: true });
+  try {
+    await click('#tab-songs .opener');
+    assert.equal(await run("matchMedia('(pointer: coarse)').matches"), true);
+    assert.equal(await add('Fourth Rail'), null);
+    // The add row, the song in the list and its Undo all fit the screen above where a keyboard was.
+    const at = (sel) => run(`(() => { const r = ${q(sel)}.getBoundingClientRect(); return [r.left >= 0, r.right <= 393, r.top >= 0, r.bottom <= 760]; })()`);
+    for (const sel of ['#add-song button.primary', '#songs tr.rec', '#added button']) assert.deepEqual(await at(sel), [true, true, true, true], sel);
+  } finally {
+    await page.call('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await page.call('Emulation.clearDeviceMetricsOverride');
+  }
 });
 
 test('with the server away a save says so, and what was typed or moved is as it was', { skip }, async () => {
