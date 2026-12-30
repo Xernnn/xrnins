@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""xrnins: the Telegram bot that keeps the song-of-the-day list, and a page to look through it.
+"""xrnins: the song-of-the-day list, its page, and the Telegram bot that sends each day's cover.
 
-It used to be a Google Apps Script bound to a Google Sheet (apps-script/code.gs). This is the same
-bot on the home server: the songs live in an SQLite file, the bot asks Telegram for new messages
-itself (long polling, so it needs no public address), and the page at /xrnins stands in for the
-sheet. Standard library only, plus `bcrypt` to read the shared users file, like the sync servers.
+The list used to be a Google Sheet with a Telegram bot in an Apps Script (apps-script/code.gs); now
+the songs live in an SQLite file on the home server, and the page at /xrnins adds, finds and fixes
+them. (The song bot moved here too, and went in December 2026: the page does what it did.) Standard
+library only, plus `bcrypt` to read the shared users file, like the sync servers.
 
     GET    /health                  200 "ok", no login (for monitoring)
     POST   /session                 with Basic auth: sets the shared sign-in cookie (a device
@@ -13,9 +13,9 @@ sheet. Standard library only, plus `bcrypt` to read the shared users file, like 
     GET    /api/data                every song and OnHold entry, the genres and their colours, and
                                     each song's video once a playlist is set up; with an ETag, and
                                     304 for the If-None-Match that names it
-    GET    /api/status              whether each bot is reaching Telegram, the last cover sent, the one
-                                    due by now and the last there is, and how the YouTube playlist is
-                                    doing
+    GET    /api/status              whether the Daily Story Bot is reaching Telegram, the last cover
+                                    sent, the one due by now and the last there is, and how the
+                                    YouTube playlist is doing
     POST   /api/songs               {title, artists, genre, day?, fromHold?, video?}: day defaults to the
                                     next; video, a YouTube link, is the song's from the start
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
@@ -40,26 +40,21 @@ also write to and refuse.
     python3 xrnins.py --data ~/xrnins/data --users ~/.config/xrn-sync/users \\
         --config ~/.config/xrnins/bot.json [--port 5239]
     python3 xrnins.py --version
-    python3 xrnins.py song-bot --config ~/.config/xrnins/bot.json
     python3 xrnins.py import <export.xlsx> --data ~/xrnins/data [--replace]
-    python3 xrnins.py check --config ~/.config/xrnins/bot.json
-    python3 xrnins.py webhook-off --config ~/.config/xrnins/bot.json
     python3 xrnins.py covers <zip or folder of Day_<n>.png> --data ~/xrnins/data
     python3 xrnins.py covers-bot --config ~/.config/xrnins/bot.json
-    python3 xrnins.py check|webhook-off --covers --config ~/.config/xrnins/bot.json [--data ...]
+    python3 xrnins.py check|webhook-off --config ~/.config/xrnins/bot.json [--data ...]
     python3 xrnins.py youtube-login --config ~/.config/xrnins/bot.json
 
-bot.json is {"token": "<from BotFather>", "chat": "<the one chat it answers>"}, readable only by
-you, which `song-bot` writes. The chat is the number Telegram gives it; with none, or one that isn't
-a number, the bot answers no one, says so in its status, and logs each update it ignores. `check`
-says which bot the token is, the chat it answers and where Telegram sends its messages now.
-`webhook-off` is the switch from Apps Script: it stops Telegram posting to the script, so the
-messages come here.
-
-The daily cover (apps-script/coverbot.gs) is a second bot, the Daily Story Bot, with its own token
-under "covers" in bot.json ({"covers": {"token": ..., "chat": ...}}, which `covers-bot` writes). At
-2am Sydney time it sends that day's cover from <data>/covers, which `covers` fills; `--covers`
-points `check` and `webhook-off` at it.
+The daily cover (apps-script/coverbot.gs) is a Telegram bot, the Daily Story Bot: at 2am Sydney time
+it sends that day's cover from <data>/covers, which `covers` fills. It asks Telegram for its messages
+itself (long polling, so it needs no public address). Its token and chat are in bot.json, readable
+only by you: {"covers": {"token": "<from BotFather>", "chat": "<the one chat it answers>"}}, which
+`covers-bot` writes. The chat is the number Telegram gives it; with none, or one that isn't a number,
+the bot answers no one, says so in its status, and logs each update it ignores. `check` says which bot
+the token is, the chat it answers and where Telegram sends its messages now. `webhook-off` is the
+switch from Apps Script: it stops Telegram posting to the script, so the messages come here. A "token"
+and "chat" at the top of bot.json are the song bot's, from before: nothing reads them.
 
 The YouTube playlist (see Playlist) puts every song's video in one playlist on the owner's account,
 and keeps it so as songs come and change. `youtube-login` signs the server in and picks the playlist,
@@ -96,7 +91,7 @@ from xml.etree import ElementTree
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
 VERSION = "1.6.1"
 
-# ---- what the bot knows (as in code.gs) --------------------------------------------------------
+# ---- the genres and what makes two songs one (as in code.gs) -------------------------------------
 
 GENRES = ["VPOP", "USUK", "JPOP", "MISC", "KPOP", "GAME", "INST", "VOCALOID"]
 # parse_genre strips punctuation first ("US-UK", "J-Pop", "k pop"), so only real nicknames are here.
@@ -105,24 +100,8 @@ GENRE_COLORS = {"VPOP": "#f4cccc", "USUK": "#cfe2f3", "JPOP": "#d9d2e9", "MISC":
                 "GAME": "#b6d7a8", "INST": "#ffe599", "VOCALOID": "#b4a7d6"}
 ONHOLD_TITLE_MATCH_MIN = 0.88
 DUP_TITLE_MIN, DUP_ARTIST_MIN = 0.90, 0.88
-ONHOLD_PER_PAGE = 8
-SEARCH_PER_PAGE = 5
-SEARCH_KEEP_S = 21600  # a search's pages turn for 6 hours after the last turn
-WAIT_KEEP_S = 3600  # a question waiting for typed text (an artist, a song to hold or find) lapses after an hour
-BACK_TO_STATS = {"text": "↩️ Quay lại", "callback_data": "stats_menu"}
-EXPIRED = "⌛ Phiên đã hết hạn, gửi lại bài nhé."
-BUSY = "⚠️ Hệ thống bận, vui lòng thử lại sau."
-COMMANDS = [
-    {"command": "add", "description": "Thêm bài: Tên ⏎ Artist ⏎ Genre"},
-    {"command": "hold", "description": "Đưa bài vào OnHold"},
-    {"command": "search", "description": 'Tìm theo tên, artist, genre hoặc "day 26"'},
-    {"command": "stats", "description": "Thống kê & quản lý OnHold"},
-    {"command": "remind", "description": "Nhắc khi ngày mai chưa có bài"},
-    {"command": "cancel", "description": "Huỷ thao tác đang dở"},
-    {"command": "start", "description": "Hướng dẫn sử dụng"},
-]
 
-# The daily cover (apps-script/coverbot.gs, the Daily Story Bot): a bot of its own, with its own token.
+# The daily cover (apps-script/coverbot.gs, the Daily Story Bot).
 COVER_ZONE = "Australia/Sydney"
 COVER_AT = (2, 0)  # 2am there, daylight saving or not, when the script's trigger ran
 COVER_EPOCH, COVER_EPOCH_DAY = datetime.date(2026, 10, 18), 263  # the script's START_DATE_STRING and START_DAY_NUMBER
@@ -137,7 +116,7 @@ COVER_COMMANDS = [
     {"command": "sendnow", "description": "Gửi ảnh của hôm nay ngay"},
     {"command": "start", "description": "Hướng dẫn sử dụng"},
 ]
-# A chat as Telegram numbers it: a person's id, or a group's (negative). Both bots answer one each.
+# A chat as Telegram numbers it: a person's id, or a group's (negative). The bot answers one.
 CHAT_ID = re.compile(r"-?[0-9]{1,20}")
 
 # ---- the server ---------------------------------------------------------------------------------
@@ -175,10 +154,6 @@ BASE_HEADERS = {
 # The same thresholds decide what's a duplicate on both sides of the move, so these follow the
 # script's arithmetic exactly. Where JavaScript and Python differ, the JavaScript wins: its \b and
 # \d are ASCII, and Math.round sends a half up.
-
-def js_round(x):
-    return math.floor(x + 0.5)
-
 
 def letter_number_or_space(c):
     return unicodedata.category(c)[0] in "LN" or c.isspace()
@@ -286,6 +261,78 @@ def parse_genre(s):
     return g if g in GENRES else GENRE_ALIASES.get(g, "")
 
 
+def canonical_artists(artists, songs):
+    """The spelling already in the list ("Vstra" -> "VSTRA"), so a leaderboard doesn't split one artist
+    in two. Only case, accents, punctuation and spaces are set aside: "Hà Anh Tuấn" and "Hồ Anh Tuấn"
+    stay two people."""
+    def key(a):
+        return re.sub(r"\s", "", normalize_title(a))
+
+    spellings = {}
+    for s in songs:
+        for a in split_artists(s["artists"]):
+            k = key(a)
+            if k:
+                spellings.setdefault(k, {})
+                spellings[k][a] = spellings[k].get(a, 0) + 1
+    out = []
+    for a in split_artists(artists):
+        known = spellings.get(key(a))
+        out.append(max(known, key=lambda x: known[x]) if known else a)
+    return ", ".join(out)
+
+
+def find_duplicate(title, artists, songs):
+    """The song already there that this one looks like, or None. Every row is held to both thresholds
+    before ranking, so a near miss with a higher combined score can't hide a real match."""
+    best, most = None, 0
+    for s in songs:
+        t = similarity(title, s["title"])
+        if t < DUP_TITLE_MIN:
+            continue
+        a = best_artist_similarity(artists, s["artists"])
+        if a >= DUP_ARTIST_MIN and t * 0.72 + a * 0.28 > most:
+            best, most = s, t * 0.72 + a * 0.28
+    return best
+
+
+def find_hold_conflict(title, artists, songs, holds):
+    """The same song already in Songs, or held, or None. A hold may leave out the artist, so a missing
+    one on either side needs only the title to match."""
+    for r in [*songs, *holds]:
+        if similarity(title, r["title"]) >= DUP_TITLE_MIN and (
+                not artists or not r["artists"].strip() or best_artist_similarity(artists, r["artists"]) >= DUP_ARTIST_MIN):
+            return r
+    return None
+
+
+def holds_like(title, holds):
+    """The hold of a song just added: only the closest match, and exact copies of it, so one tap can't
+    sweep up every hold that looks a bit like the song."""
+    scored = [(similarity(title, h["title"]), h) for h in holds]
+    best = max((score for score, _ in scored), default=0)
+    return [h for score, h in scored if score == best >= ONHOLD_TITLE_MATCH_MIN]
+
+
+def search_songs(query, songs, holds):
+    """The ids of what [query] finds, the closest first: {"songs": [...], "holds": [...]}. "day 26" finds
+    that day's song and a genre's name ("us-uk", "voca") all of that genre; anything else is a fuzzy
+    match on title and artists."""
+    day = re.fullmatch(r"day\s*([0-9]+)", query.strip(), flags=re.I)
+    genre = parse_genre(query)
+
+    def score(r):
+        if day:
+            return r.get("day") == int(day.group(1))
+        return r["genre"].strip().upper() == genre if genre else search_score(query, r["title"], r["artists"])
+
+    def found(rows):
+        scored = [(score(r), r["id"]) for r in rows]
+        return [rid for most, rid in sorted(scored, key=lambda x: -x[0]) if most]
+
+    return {"songs": found(songs), "holds": found(holds)}
+
+
 def esc(s):
     """Every value from a person goes through this: a bare < or & makes Telegram refuse the message."""
     return str("" if s is None else s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -294,23 +341,6 @@ def esc(s):
 def truncate(s, n):
     s = str(s)
     return s[:n - 1] + "…" if len(s) > n else s
-
-
-def split_first(s):
-    head, sep, tail = s.partition("_")
-    return (head, tail) if sep else (s, "")
-
-
-def short_hash(s, length):
-    """Apps Script's base64EncodeWebSafe(MD5(s)), cut short: the same refs the script put on buttons."""
-    return base64.urlsafe_b64encode(hashlib.md5(str(s).encode("utf-8")).digest()).decode()[:length]
-
-
-def ref_of(record):
-    """A button's handle on a record: its id and a hash of its title, so a button made before the
-    record was changed or deleted is caught instead of acting on something else. Imported rows keep
-    their sheet row as their id, so the script's own buttons still work here."""
-    return f"{record['id']}_{short_hash(record['title'].strip(), 8)}"
 
 
 def int_or(text, fallback):
@@ -334,8 +364,6 @@ CREATE TABLE IF NOT EXISTS holds(
     id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, artists TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '', added INTEGER, updated INTEGER NOT NULL,
     genre TEXT NOT NULL DEFAULT '', pos INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS chat_state(user TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS searches(key TEXT PRIMARY KEY, query TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS youtube(
     song INTEGER PRIMARY KEY, video TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
@@ -348,8 +376,8 @@ HOLD_FIELDS = "id, title, artists, genre, note, added, updated"
 
 
 class Store:
-    """The songs and the bot's memory, in one SQLite file. One lock covers every read and write, so
-    the bot and the page never interleave: what the script needed LockService for."""
+    """The songs, and what the bot and the playlist remember, in one SQLite file. One lock covers every
+    read and write, so two requests never interleave: what the script needed LockService for."""
 
     def __init__(self, folder):
         os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -360,6 +388,7 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         self.add_hold_columns()
+        self.drop_song_bot()
         self.dirty = threading.Event()  # set when a song is added, changed or deleted: the playlist follows
 
     def add_hold_columns(self):
@@ -373,6 +402,15 @@ class Store:
                 self.db.execute("ALTER TABLE holds ADD COLUMN genre TEXT NOT NULL DEFAULT ''")
             self.db.execute("ALTER TABLE holds ADD COLUMN pos INTEGER NOT NULL DEFAULT 0")
             self.db.execute("UPDATE holds SET pos = id")
+
+    def drop_song_bot(self):
+        """What the song bot kept until it went (December 2026): the question it was waiting on, its
+        searches, its place in its updates and the reminder's hour. No song or hold is among them, and
+        an older xrnins.py put back makes the tables again."""
+        with self.db:
+            for table in ("chat_state", "searches"):
+                self.db.execute(f"DROP TABLE IF EXISTS {table}")
+            self.db.execute("DELETE FROM meta WHERE key IN ('offset', 'remind_hour', 'remind_day')")
 
     def rows(self, sql, params=()):
         with self.lock:
@@ -466,34 +504,6 @@ class Store:
             if table == "songs":
                 self.dirty.set()
             return True
-
-    def get_state(self, user, newer_than=None):
-        """The user's step in a conversation, or None; with [newer_than] (ms), None if it's older."""
-        found = self.rows("SELECT state, at FROM chat_state WHERE user = ?", (user,))
-        if found and newer_than is not None and found[0]["at"] < newer_than:
-            return None
-        try:
-            return json.loads(found[0]["state"]) if found else None
-        except ValueError:
-            return None
-
-    def set_state(self, user, state):
-        with self.lock, self.db:
-            self.db.execute("INSERT OR REPLACE INTO chat_state VALUES(?,?,?)",
-                            (user, json.dumps(state, ensure_ascii=False), now_ms()))
-
-    def clear_state(self, user):
-        with self.lock, self.db:
-            self.db.execute("DELETE FROM chat_state WHERE user = ?", (user,))
-
-    def put_search(self, key, query):
-        with self.lock, self.db:
-            self.db.execute("INSERT OR REPLACE INTO searches VALUES(?,?,?)", (key, query, now_ms()))
-            self.db.execute("DELETE FROM searches WHERE at < ?", (now_ms() - SEARCH_KEEP_S * 1000,))
-
-    def get_search(self, key):
-        found = self.rows("SELECT query FROM searches WHERE key = ? AND at >= ?", (key, now_ms() - SEARCH_KEEP_S * 1000))
-        return found[0]["query"] if found else None
 
     def meta(self, key, fallback=None):
         found = self.rows("SELECT value FROM meta WHERE key = ?", (key,))
@@ -590,20 +600,19 @@ def log(text):
     sys.stderr.flush()
 
 
-# ---- the bot ---------------------------------------------------------------------------------------
+# ---- the bot's chat --------------------------------------------------------------------------------
 
 class Chat:
-    """The one chat a bot answers, as bot.json names it ([where] in bot.json, for [name] in the log).
-    Only a chat id counts: from 18 to 21 Nov 2026 the song bot's "chat" was a pasted
-    "<your chat id>", which counted as set because it wasn't empty, so the bot ignored every
-    message while its log said ok. Now that answers no one and says why, at start and after. A
-    chat id that is another chat's was as quiet: now each message from another chat is logged, and
-    the status isn't ok until the bot's own chat is heard from again."""
+    """The one chat the bot answers, as "covers" in bot.json names it. Only a chat id counts: from 18 to
+    21 Nov 2026 a bot's "chat" was a pasted "<your chat id>", which counted as set because it wasn't
+    empty, so the bot ignored every message while its log said ok. Now that answers no one and says
+    why, at start and after. A chat id that is another chat's was as quiet: now each message from
+    another chat is logged, and the status isn't ok until the bot's own chat is heard from again."""
 
-    def __init__(self, chat, where, name):
+    where = 'under "covers" in bot.json'
+
+    def __init__(self, chat):
         self.id = str("" if chat is None else chat).strip()
-        self.where = where
-        self.name = name
         self.usable = bool(CHAT_ID.fullmatch(self.id))
         self.stranger = None  # the last other chat a message came from, since this one's last
 
@@ -639,712 +648,26 @@ class Chat:
             self.stranger = None
             return True
         if not self.usable:
-            log(f'{self.name}: update {update.get("update_id")} from chat {chat or "?"} ignored: {self.fault()}')
+            log(f'covers bot: update {update.get("update_id")} from chat {chat or "?"} ignored: {self.fault()}')
         else:
-            log(f'{self.name}: update {update.get("update_id")} from chat {chat or "?"} ignored: '
+            log(f'covers bot: update {update.get("update_id")} from chat {chat or "?"} ignored: '
                 f'the "chat" {self.where} is {self.id}')
             self.stranger = chat or "?"
         return False
 
 
-class Bot:
-    """code.gs's doPost and everything it calls, with the sheet swapped for the store."""
-
-    def __init__(self, store, tg, allowed_chat=""):
-        self.store = store
-        self.tg = tg
-        self.chat = Chat(allowed_chat, "in bot.json", "bot")
-        self.zone = load_zone(COVER_ZONE)  # the owner's: the reminder's hour is on their clock
-        self.videos = VideoReader()  # serve() gives it the playlist's sign-in, when there is one
-
-    def now(self):
-        return datetime.datetime.now(self.zone)
-
-    # -- sending, as the script's helpers did --
-
-    def send(self, chat, text):
-        self.tg.call("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML"})
-
-    def send_inline(self, chat, text, keyboard):
-        self.tg.call("sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
-                                     "reply_markup": {"inline_keyboard": keyboard}})
-
-    def edit(self, chat, msg, text):
-        self.tg.call("editMessageText", {"chat_id": chat, "message_id": msg, "text": text, "parse_mode": "HTML"})
-
-    def edit_inline(self, chat, msg, text, keyboard):
-        self.tg.call("editMessageText", {"chat_id": chat, "message_id": msg, "text": text, "parse_mode": "HTML",
-                                         "reply_markup": {"inline_keyboard": keyboard}})
-
-    def delete_message(self, chat, msg):
-        self.tg.call("deleteMessage", {"chat_id": chat, "message_id": msg})
-
-    def answer_callback(self, cid, text):
-        self.tg.call("answerCallbackQuery", {"callback_query_id": cid, "text": text or ""})
-
-    # -- one update --
-
-    def refused(self, chat, update):
-        """Whether [chat] isn't the one the bot answers. With no chat in bot.json it answers none:
-        an empty one used to mean anyone who found the bot could read, add and delete."""
-        return not self.chat.lets_in(chat, update)
-
-    def handle(self, update):
-        try:
-            if update.get("callback_query"):
-                cb = update["callback_query"]
-                chat = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
-                if self.refused(chat, update):
-                    return
-                # Always answer, or the tapped button keeps spinning.
-                toast = ""
-                try:
-                    toast = self.on_callback(cb)
-                finally:
-                    self.answer_callback(cb["id"], toast)
-            elif (update.get("message") or {}).get("text"):
-                msg = update["message"]
-                chat = str(msg["chat"]["id"])
-                if self.refused(chat, update):
-                    return
-                self.on_message(chat, msg)
-        except Exception as err:  # noqa: BLE001 - as the script did: say so in the chat, keep going
-            log(f"update {update.get('update_id')}: {type(err).__name__}: {err}")
-            chat = None
-            if update.get("message"):
-                chat = str(update["message"]["chat"]["id"])
-            elif update.get("callback_query"):
-                chat = str(((update["callback_query"].get("message") or {}).get("chat") or {}).get("id", "")) or None
-            if chat and self.chat.is_ours(chat):
-                self.tg.call("sendMessage", {"chat_id": chat, "text": f"❌ CRASH LOG:\n{type(err).__name__}: {err}"})
-
-    def on_message(self, chat, message):
-        # Only the bot's name that Telegram appends to commands in groups (/search@example_song_bot).
-        text = re.sub(r"^(/\w+)@\w+", r"\1", message["text"].strip(), flags=re.ASCII)
-        # The command as a whole word: "/adds Em" or "/holdx" is no /add or /hold, but a mistyped
-        # command, which startswith() let through to be added or held under that name.
-        cmd = re.match(r"/(\w+)", text, flags=re.ASCII)
-        command, rest = (cmd.group(1).lower(), text[cmd.end():].strip()) if cmd else (None, "")
-        user = str(message["from"]["id"])
-        # Only a recent question takes typed text as its answer: days after "Artist(s)?" went
-        # unanswered, a whole new song became that old title's artist.
-        state = self.store.get_state(user, newer_than=now_ms() - WAIT_KEEP_S * 1000)
-
-        if command == "start":
-            self.store.clear_state(user)
-            self.send(chat, "Chào bạn! 🎵\nGửi tên bài hát bất kỳ để thêm (Tên ⏎ Artist ⏎ Genre), hoặc link YouTube của bài, hoặc dùng lệnh:\n\n"
-                            "/add — thêm bài mới\n/hold — đưa bài vào OnHold\n/search — tìm theo tên, artist, genre hoặc \"day 26\"\n"
-                            "/stats — thống kê & quản lý OnHold\n/remind — nhắc khi ngày mai chưa có bài\n/cancel — huỷ thao tác đang dở")
-            return
-        if command == "cancel":
-            self.store.clear_state(user)
-            self.send(chat, "❌ Đã huỷ tác vụ.")
-            return
-        if command == "search":
-            self.store.clear_state(user)
-            if rest:
-                self.search(chat, rest, 0)
-            else:
-                self.store.set_state(user, {"step": "await_search"})
-                self.send(chat, "🔍 Nhập tên bài hát hoặc tên artist để tìm:")
-            return
-        if command == "stats":
-            self.store.clear_state(user)
-            self.send_inline(chat, self.stats_header(), stats_menu())
-            return
-        if command == "remind":
-            self.store.clear_state(user)
-            hour = int_or(rest, -1) if rest.isdigit() else (None if rest.lower() in ("off", "tắt") else -1)
-            if rest and (hour is None or 0 <= hour <= 23):
-                self.set_reminder(hour)
-                self.send(chat, reminder_text(hour))
-            else:
-                self.send_inline(chat, reminder_text(remind_hour(self.store)), reminder_buttons(remind_hour(self.store)))
-            return
-        if command == "add":
-            self.store.clear_state(user)
-            if rest:
-                self.add_input(chat, user, rest)
-            else:
-                self.send(chat, "➕ Nhập thông tin bài hát.\n\nCó thể nhập 1, 2 hoặc 3 dòng:\n• Tên bài\n• Artist(s)\n• Genre\n\n"
-                                "Mẹo: gửi luôn /add kèm các dòng trên để thêm nhanh.")
-            return
-        if command == "hold":
-            self.store.clear_state(user)
-            if rest:
-                self.hold_input(chat, user, rest)
-            else:
-                self.store.set_state(user, {"step": "await_hold"})
-                self.send(chat, "📝 Đang ở chế độ <b>Hold</b>.\nVui lòng gửi thông tin bài hát theo định dạng (mỗi thông tin một dòng):\n\n"
-                                "<i>Tên bài hát\nTên Ca sĩ\nGhi chú (tùy chọn)</i>\n\nVí dụ:\nĐưa Nhau Đi Trốn\nĐen Vâu, Linh Cáo\nCần tìm beat chuẩn")
-            return
-        # A mistyped command ("/serch Em") would otherwise be added as a song called "/serch Em".
-        if text.startswith("/"):
-            self.send(chat, "❓ Không có lệnh này. Dùng /add, /hold, /search, /stats, /remind hoặc /cancel.")
-            return
-
-        if state:
-            step = state.get("step")
-            if step == "await_hold":
-                self.store.clear_state(user)
-                self.hold_input(chat, user, text)
-                return
-            if step == "await_search":
-                self.store.clear_state(user)
-                self.search(chat, text, 0)
-                return
-            if step == "await_artist" and youtube_link(text) is None:
-                refusal = too_long(artists=text)
-                if refusal:
-                    self.send(chat, refusal)
-                    return
-                state["artists"] = text
-                state["step"] = "await_genre"
-                self.store.set_state(user, state)
-                self.genre_buttons(chat, state.get("title", ""), state["artists"], state.get("video"))
-                return
-            if step in ("await_genre", "await_title") and state.get("video") and youtube_link(text) is None:
-                # A song from a link: what's typed now is its title and artist, put right; the video stays.
-                self.add_input(chat, user, text, state["video"])
-                return
-        self.add_input(chat, user, text)
-
-    def genre_buttons(self, chat, title, artists, video=None):
-        buttons = rows_of_three([{"text": g, "callback_data": "add_" + g} for g in GENRES])
-        buttons[-1].append({"text": "❌ Huỷ", "callback_data": "cancel_add"})
-        self.send_inline(chat, f"🎵 <b>{esc(title)}</b>\n👤 {esc(artists)}" + video_line(video) + "\n\nChọn Genre:", buttons)
-
-    def add_input(self, chat, user, text, video=None):
-        """1-3 lines: title, artist, genre. A YouTube link as the first line is the song's video, its
-        title and artist read from it, and the lines after it put them right. [video] is a video
-        already picked by a link, kept through lines that put its song's title and artist right."""
-        lines = [line.strip() for line in text.split("\n") if line.strip()]
-        link = youtube_link(lines[0]) if lines else None
-        if link is not None:
-            if not link:
-                self.send(chat, "⚠️ Link này không có video.")
-                return
-            video = self.videos.read(link)
-            if video is None:
-                self.send(chat, "⚠️ Không tìm thấy video này trên YouTube.")
-                return
-            lines = [video["title"], video["artists"]] if len(lines) == 1 else lines[1:]
-            lines = [line for line in lines if line]
-        title = lines[0] if lines else ""
-        artists = lines[1] if len(lines) > 1 else ""
-        genre = parse_genre(lines[2] if len(lines) > 2 else "")
-        refusal = too_long(title=title, artists=artists)
-        kept = {k: video[k] for k in ("video", "name", "channel")} if video else None
-        if refusal:
-            self.send(chat, refusal)
-        elif title and artists and genre:
-            self.try_add(chat, user, title, artists, genre, video=kept)
-        elif title and artists:
-            self.store.set_state(user, {"step": "await_genre", "title": title, "artists": artists, "video": kept})
-            self.genre_buttons(chat, title, artists, kept)
-        elif title:
-            self.store.set_state(user, {"step": "await_artist", "title": title, "video": kept})
-            self.send(chat, f"Nhập Artist(s) cho:\n🎵 <b>{esc(title)}</b>" + video_line(kept))
-        elif kept:  # YouTube couldn't be read: the video waits for its song's title and artist
-            self.store.set_state(user, {"step": "await_title", "video": kept})
-            self.send(chat, "Nhập Tên bài ⏎ Artist(s) cho:" + video_line(kept))
-
-    def on_callback(self, cb):
-        """An optional toast for the tapped button."""
-        chat, msg = cb["message"]["chat"]["id"], cb["message"]["message_id"]
-        user = str(cb["from"]["id"])
-        data = cb.get("data") or ""
-        store = self.store
-
-        if data in ("cancel_add", "close_msg"):
-            store.clear_state(user)
-            self.delete_message(chat, msg)
-            return None
-
-        if data.startswith("add_"):
-            state, genre = store.get_state(user), data[4:]
-            if not state or state.get("step") != "await_genre" or genre not in GENRES:
-                return EXPIRED
-            store.clear_state(user)
-            self.delete_message(chat, msg)
-            self.try_add(chat, user, state["title"], state["artists"], genre, video=state.get("video"))
-            return None
-
-        if data in ("force_add", "force_hold"):
-            state = store.get_state(user)
-            if not state or state.get("step") != ("confirm_dup" if data == "force_add" else "confirm_hold"):
-                return EXPIRED
-            store.clear_state(user)
-            self.delete_message(chat, msg)
-            if data == "force_add":
-                self.try_add(chat, user, state["title"], state["artists"], state["genre"], force=True, video=state.get("video"))
-            else:
-                self.hold_song(chat, user, state["title"], state.get("artists", ""), state.get("note", ""), force=True)
-            return None
-
-        # undo_/unhold_ carry the song they were made for, so they keep working after other commands.
-        if data.startswith(("undo_", "unhold_")):
-            undo = data.startswith("undo_")
-            with store.lock:  # found and changed in one go; Telegram is told after, outside the lock
-                song = self.by_ref(store.song, split_first(data)[1])
-                if song and undo:
-                    store.delete("songs", song["id"])
-                elif song:
-                    self.remove_hold_like(song["title"].strip())
-            if not song:
-                return "⚠️ Không tìm thấy bài này nữa (sheet đã thay đổi)."
-            if undo:
-                self.edit(chat, msg, f"🗑️ Đã hoàn tác thêm bài:\n🎵 <b>{esc(song['title'])}</b>")
-            else:
-                self.edit_inline(chat, msg, added_text(song) + "\n\n✅ Đã dọn dẹp khỏi OnHold!",
-                                 [[{"text": "🗑️ Xóa (Hoàn tác)", "callback_data": "undo_" + ref_of(song)}]])
-            return None
-
-        if data.startswith("search_"):
-            parts = data.split("_")
-            page = int_or(parts[1] if len(parts) > 1 else "", 0)
-            q = store.get_search("_".join(parts[2:]))
-            if q:
-                self.search(chat, q, page, msg)
-            else:
-                self.edit(chat, msg, "⌛ Kết quả tìm kiếm đã hết hạn. Gửi /search để tìm lại.")
-            return None
-
-        if data == "stats_menu":
-            self.edit_inline(chat, msg, self.stats_header(), stats_menu())
-            return None
-        if data.startswith("remind_"):
-            hour = None if data == "remind_off" else int_or(data[7:], -1)
-            if hour is not None and not 0 <= hour <= 23:
-                return "⚠️ Nút này đã cũ, hãy mở lại menu."
-            self.set_reminder(hour)
-            self.edit(chat, msg, reminder_text(hour))
-            return None
-        if data == "stats_genre":
-            self.edit_inline(chat, msg, self.genre_board(), [[BACK_TO_STATS]])
-            return None
-        if data == "stats_artist":
-            self.edit_inline(chat, msg, self.artist_board(None), [[BACK_TO_STATS]])
-            return None
-        if data == "stats_artist_genre":
-            buttons = rows_of_three([{"text": g, "callback_data": "statg_" + g} for g in GENRES])
-            buttons.append([BACK_TO_STATS])
-            self.edit_inline(chat, msg, "Chọn Genre để xem Artist Leaderboard:", buttons)
-            return None
-        if data.startswith("statg_"):
-            self.edit_inline(chat, msg, self.artist_board(data[6:]),
-                             [[{"text": "↩️ Quay lại", "callback_data": "stats_artist_genre"}]])
-            return None
-
-        # OnHold: holdp_<page> turns pages; hadd_/hdel_/hdelok_<page>_<ref> act on one entry.
-        if data == "stats_onhold" or data.startswith("holdp_"):
-            text, keyboard = self.onhold_view(0 if data == "stats_onhold" else int_or(split_first(data)[1], 0))
-            self.edit_inline(chat, msg, text, keyboard)
-            return None
-        if data.startswith(("hadd_", "hdel_", "hdelok_")):
-            action, rest = split_first(data)
-            page_text, ref = split_first(rest)
-            page = int_or(page_text, 0)
-
-            def reload(toast):
-                text, keyboard = self.onhold_view(page)
-                self.edit_inline(chat, msg, text, keyboard)
-                return toast
-
-            stale = "⚠️ Danh sách OnHold đã thay đổi, đã tải lại."
-            with store.lock:
-                hold = self.by_ref(store.hold, ref)
-                if hold and action == "hdelok":
-                    store.delete("holds", hold["id"])
-            if not hold:
-                return reload(stale)
-            if action == "hdelok":
-                return reload(truncate("🗑️ Đã xoá khỏi OnHold: " + hold["title"].strip(), 190))
-            if action == "hdel":
-                text, keyboard = self.onhold_view(page, ref)
-                self.edit_inline(chat, msg, text, keyboard)
-                return None
-            # hadd hands the held song to the add flow; once added, its "Xóa khỏi OnHold" clears the hold.
-            title, artists = hold["title"].strip(), (hold["artists"] or "").strip()
-            if artists and hold["genre"] in GENRES:  # nothing left to ask
-                self.try_add(chat, user, title, artists, hold["genre"])
-            elif artists:
-                store.set_state(user, {"step": "await_genre", "title": title, "artists": artists})
-                self.genre_buttons(chat, title, artists)
-            else:
-                store.set_state(user, {"step": "await_artist", "title": title})
-                self.send(chat, f"Nhập Artist(s) cho:\n🎵 <b>{esc(title)}</b>")
-            return None
-
-        return "⚠️ Nút này đã cũ, hãy mở lại menu."
-
-    def set_reminder(self, hour):
-        """Sets the hour of the reminder (None turns it off). An hour already past today starts
-        tomorrow: picked at 10:30pm, a 9pm reminder doesn't go at once."""
-        self.store.set_meta("remind_hour", "" if hour is None else hour)
-        if hour is not None:
-            now = self.now()
-            if now.hour >= hour:
-                self.store.set_meta("remind_day", max(cover_day(now.date()) + 1, int_or(self.store.meta("remind_day"), 0)))
-
-    @staticmethod
-    def by_ref(find, ref):
-        sid, digest = split_first(str(ref))
-        record = find(int_or(sid, -1))
-        return record if record and short_hash(record["title"].strip(), 8) == digest else None
-
-    # -- songs and holds --
-
-    def try_add(self, chat, user, title, artists, genre, force=False, video=None):
-        typed = artists
-        songs = self.store.songs()
-        artists = canonical_artists(artists, songs)
-        dup = None if force else (video and song_with_video(self.store, video["video"])) or find_duplicate(title, artists, songs)
-        if dup:
-            self.store.set_state(user, {"step": "confirm_dup", "title": title, "artists": artists, "genre": genre, "video": video})
-            self.send_inline(chat, f"⚠️ Bài này có vẻ đã tồn tại:\n🎵 <b>{esc(dup['title'])}</b>\n👤 {esc(dup['artists'])}\n"
-                                   f"📅 Day {esc(dup['day'])} | {esc(dup['genre'])}\n\nVẫn thêm <b>{esc(title)}</b> ({genre})?",
-                             [[{"text": "✅ Vẫn thêm", "callback_data": "force_add"}, {"text": "❌ Huỷ", "callback_data": "cancel_add"}]])
-            return
-        song = self.store.add_song(title, artists, genre, video=video)
-        held = any(similarity(title, h["title"].strip()) >= ONHOLD_TITLE_MATCH_MIN for h in self.store.holds())
-        self.store.clear_state(user)
-        buttons = [[{"text": "🗑️ Xóa (Hoàn tác)", "callback_data": "undo_" + ref_of(song)}]]
-        if held:
-            buttons[0].append({"text": "🔖 Xóa khỏi OnHold", "callback_data": "unhold_" + ref_of(song)})
-        renamed = f"\n<i>(Artist theo cách viết đã có; bạn nhập: {esc(typed)})</i>" if ", ".join(split_artists(typed)) != artists else ""
-        self.send_inline(chat, added_text(song) + video_line(video) + renamed
-                         + ("\n\n<i>⚠️ Bài này đang nằm trong OnHold!</i>" if held else ""), buttons)
-
-    def hold_input(self, chat, user, text):
-        lines = [line.strip() for line in text.split("\n") if line.strip()]
-        title = lines[0] if lines else ""
-        if not title:
-            self.send(chat, "⚠️ Lỗi. Gửi tên bài để đưa vào OnHold.")
-            return
-        artists, note = lines[1] if len(lines) > 1 else "", lines[2] if len(lines) > 2 else ""
-        refusal = too_long(title=title, artists=artists, note=note)
-        if refusal:
-            self.send(chat, refusal)
-            return
-        self.hold_song(chat, user, title, artists, note)
-
-    def hold_song(self, chat, user, title, artists, note, force=False):
-        conflict = None if force else find_hold_conflict(title, artists, self.store.songs(), self.store.holds())
-        if conflict:
-            self.store.set_state(user, {"step": "confirm_hold", "title": title, "artists": artists, "note": note})
-            where = ("🔖 Bài này đã có trong OnHold:" if conflict["isHold"]
-                     else f"✅ Bài này đã có trong Songs (Day {esc(conflict['day'])} | {esc(conflict['genre'])}):")
-            self.send_inline(chat, f"⚠️ {where}\n🎵 <b>{esc(conflict['title'])}</b>"
-                                   + (f"\n👤 {esc(conflict['artists'])}" if conflict["artists"] else "")
-                                   + f"\n\nVẫn hold <b>{esc(title)}</b>?",
-                             [[{"text": "✅ Vẫn hold", "callback_data": "force_hold"}, {"text": "❌ Huỷ", "callback_data": "cancel_add"}]])
-            return
-        self.store.add_hold(title, artists, note)
-        self.send(chat, f"🔖 Đã thêm vào OnHold:\n🎵 <b>{esc(title)}</b>" + (f"\n👤 {esc(artists)}" if artists else "")
-                        + (f"\n📝 {esc(note)}" if note else ""))
-
-    def remove_hold_like(self, title):
-        """Only the closest match, and exact copies of it: one tap can't sweep up every hold that
-        looks a bit like the song."""
-        holds = self.store.holds()
-        if not holds:
-            return
-        scores = [similarity(title, h["title"].strip()) for h in holds]
-        best = max(scores)
-        if best < ONHOLD_TITLE_MATCH_MIN:
-            return
-        for h, s in zip(holds, scores):
-            if s == best:
-                self.store.delete("holds", h["id"])
-
-    # -- search --
-
-    def search(self, chat, query, page, edit_msg=None):
-        """Five results a page, each hold's note cut to 100 as the OnHold list has it, and the search
-        said back cut to 100 too: whole, five notes of 1,000 passed Telegram's 4,096 characters, and
-        the chat heard nothing."""
-        results = search_songs(query, self.store.songs(), self.store.holds())
-        asked = esc(truncate(query, 100))
-        if not results:
-            text = f'🔍 Không tìm thấy bài nào khớp với "{asked}".'
-            if edit_msg:
-                self.edit(chat, edit_msg, text)
-            else:
-                self.send(chat, text)
-            return
-        pages = math.ceil(len(results) / SEARCH_PER_PAGE)
-        page = max(0, min(page, pages - 1))
-        msg = f"🔍 Kết quả: <b>{asked}</b> (Trang {page + 1}/{pages})\n─────────────────\n"
-        for i, r in enumerate(results[page * SEARCH_PER_PAGE:(page + 1) * SEARCH_PER_PAGE]):
-            n = page * SEARCH_PER_PAGE + i + 1
-            if r["isHold"]:
-                msg += (f"{n}. 🔖 <b>[ON HOLD] {esc(r['title'])}</b>" + (f"\n   👤 {esc(r['artists'])}" if r["artists"] else "")
-                        + (f"\n   📝 {esc(truncate(r['note'], 100))}" if r["note"] else "") + f"\n   🎯 Khớp {js_round(r['score'] * 100)}%\n\n")
-            else:
-                msg += (f"{n}. <b>{esc(r['title'])}</b>\n   👤 {esc(r['artists'])}\n   📅 Day {r['day']} | {r['genre']}"
-                        + ("" if r["score"] is None else f" | {js_round(r['score'] * 100)}%") + "\n\n")
-        # Telegram caps callback_data at 64 bytes, which a long Vietnamese query passes, so buttons
-        # carry a hash and the query waits here. Each page turn puts it back, for 6 more hours.
-        key = ""
-        if pages > 1:
-            key = short_hash(query, 12)
-            self.store.put_search(key, query)
-        nav = []
-        if page > 0:
-            nav.append({"text": "◀ Trước", "callback_data": f"search_{page - 1}_{key}"})
-        if page < pages - 1:
-            nav.append({"text": "Sau ▶", "callback_data": f"search_{page + 1}_{key}"})
-        if edit_msg:
-            self.edit_inline(chat, edit_msg, msg, [nav] if nav else [])
-        else:
-            self.send_inline(chat, msg, [nav] if nav else [])
-
-    # -- stats --
-
-    def stats_header(self):
-        rows = [s for s in self.store.songs() if s["title"].strip() and s["genre"].strip().upper() in GENRES]
-        holds = sum(1 for h in self.store.holds() if h["title"].strip())
-        latest = None
-        for s in rows:
-            if s["day"] > 0 and (latest is None or s["day"] >= latest["day"]):
-                latest = s
-        msg = f"📊 <b>Thống kê</b>\n🎵 {len(rows)} bài · 🔖 {holds} OnHold"
-        if latest:
-            msg += f"\n🆕 Day {latest['day']}: <b>{esc(latest['title'].strip())}</b> — {esc(latest['artists'].strip())}"
-        return msg + "\n\nChọn loại thống kê:"
-
-    def genre_board(self):
-        count = {}
-        for s in self.store.songs():
-            g = s["genre"].strip().upper()
-            if g in GENRES:
-                count[g] = count.get(g, 0) + 1
-        ranked = sorted(count, key=lambda g: -count[g])
-        total = sum(count.values())
-        if not ranked:
-            return "🎵 <b>Genre Leaderboard</b>\n(Không có dữ liệu)"
-        # <pre> is Telegram's monospace; without it the padding can't line the columns up.
-        msg = "🎵 <b>Genre Leaderboard</b>\n<pre>"
-        for i, g in enumerate(ranked):
-            pct = js_round(count[g] / total * 100) if total else 0
-            msg += f"{i + 1}. {g:<8} {count[g]:>3} bài {pct:>3}% {'█' * js_round(pct / 5) or '▏'}\n"
-        return msg + f"</pre>Tổng: {total} bài"
-
-    def artist_board(self, genre):
-        count = {}
-        for s in self.store.songs():
-            g = s["genre"].strip().upper()
-            if g not in GENRES or (genre and g != genre):
-                continue
-            for a in split_artists(s["artists"]):
-                count[a] = count.get(a, 0) + 1
-        ranked = sorted(count, key=lambda a: (-count[a], collation(a)))
-        top = ranked[:15]
-        msg = (f"🎵 Artist Leaderboard — {genre}" if genre else "🎵 Artist Leaderboard") + "\n─────────────────\n"
-        if not top:
-            return msg + "(Không có dữ liệu)"
-        for i, a in enumerate(top):
-            msg += f"{i + 1}. {esc(a)}\n    {'█' * js_round(count[a] / count[top[0]] * 8) or '▏'} {count[a]} bài\n"
-        return msg + (f"... và {len(ranked) - 15} artist khác" if len(ranked) > 15 else "")
-
-    def onhold_view(self, page, confirm_ref=None):
-        """Paged so it never passes Telegram's 4,096 characters. confirm_ref swaps that entry's
-        buttons for a delete confirmation."""
-        items = [h for h in self.store.holds() if h["title"].strip()]
-        if not items:
-            return "🔖 OnHold List\n─────────────────\n(Chưa có bài nào)", [[BACK_TO_STATS]]
-        pages = math.ceil(len(items) / ONHOLD_PER_PAGE)
-        page = min(max(page or 0, 0), pages - 1)
-        text = f"🔖 OnHold List ({len(items)} bài) — Trang {page + 1}/{pages}\n─────────────────\n"
-        keyboard = []
-        for i, h in enumerate(items[page * ONHOLD_PER_PAGE:(page + 1) * ONHOLD_PER_PAGE]):
-            n, ref = page * ONHOLD_PER_PAGE + i + 1, ref_of(h)
-            artists, note = (h["artists"] or "").strip(), (h["note"] or "").strip()
-            artists = " | ".join(filter(None, (artists, h["genre"])))
-            text += (f"{n}. <b>{esc(h['title'].strip())}</b>" + (f"\n    👤 {esc(artists)}" if artists else "")
-                     + (f"\n    📝 {esc(truncate(note, 100))}" if note else "") + "\n")
-            keyboard.append(
-                [{"text": f"✅ Xoá #{n}", "callback_data": f"hdelok_{page}_{ref}"}, {"text": "✖️ Không", "callback_data": f"holdp_{page}"}]
-                if ref == confirm_ref else
-                [{"text": f"➕ Thêm #{n}", "callback_data": f"hadd_{page}_{ref}"}, {"text": f"🗑️ Xoá #{n}", "callback_data": f"hdel_{page}_{ref}"}])
-        if confirm_ref:
-            text += "\n⚠️ Xoá khỏi OnHold? Bấm ✅ để xác nhận."
-        nav = []
-        if page > 0:
-            nav.append({"text": "◀ Trước", "callback_data": f"holdp_{page - 1}"})
-        if page < pages - 1:
-            nav.append({"text": "Sau ▶", "callback_data": f"holdp_{page + 1}"})
-        if nav:
-            keyboard.append(nav)
-        keyboard.append([BACK_TO_STATS])
-        return text, keyboard
-
-
-def collation(s):
-    """Close enough to JavaScript's localeCompare for ordering names: accents and case set aside first."""
-    return (normalize_title(s), s.casefold())
-
-
-def rows_of_three(buttons):
-    return [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
-
-
-def too_long(title="", artists="", note=""):
-    """The bot's answer to a line longer than the page lets a record have, or None. Kept, it was a
-    song the page's Fix couldn't save, and the reply naming it could pass Telegram's 4,096
-    characters and be refused, so the chat heard nothing."""
-    for value, label, most in ((title, "Tên bài", MAX_TITLE), (artists, "Artist", MAX_ARTISTS), (note, "Ghi chú", MAX_NOTE)):
-        if len(value) > most:
-            return f"⚠️ {label} dài hơn {most} ký tự."
-    return None
-
-
-def stats_menu():
-    return [
-        [{"text": "Genre Leaderboard", "callback_data": "stats_genre"}],
-        [{"text": "Artist Leaderboard", "callback_data": "stats_artist"}],
-        [{"text": "Artist theo Genre", "callback_data": "stats_artist_genre"}],
-        [{"text": "OnHold List", "callback_data": "stats_onhold"}],
-        [{"text": "❌ Đóng", "callback_data": "close_msg"}],
-    ]
-
-
-def video_line(video):
-    """The line naming a song's video, under its title and artist, or "" for none."""
-    if not video:
-        return ""
-    return f"\n▶ {esc(video.get('name') or video['video'])}"
-
-
-def song_with_video(store, video):
-    """The song that already has [video], as find_duplicate gives one, or None."""
-    for sid, row in store.youtube().items():
-        song = store.song(sid) if row["video"] == video else None
-        if song:
-            return {"title": song["title"].strip(), "artists": song["artists"].strip(), "day": song["day"],
-                    "genre": song["genre"].upper()}
-    return None
-
-
-def remind_hour(store):
-    """The hour (0-23, the owner's clock) of the reminder that tomorrow has no song, or None when it's off."""
-    hour = int_or(store.meta("remind_hour", ""), -1)
-    return hour if 0 <= hour <= 23 else None
-
-
-def reminder_text(hour):
-    return "⏰ Nhắc bài: tắt" if hour is None else f"⏰ Nhắc bài: {hour:02d}:00"
-
-
-def reminder_buttons(hour):
-    hours = [{"text": f"{'• ' if h == hour else ''}{h:02d}", "callback_data": f"remind_{h}"} for h in range(24)]
-    return [hours[i:i + 6] for i in range(0, 24, 6)] + [[{"text": "Tắt", "callback_data": "remind_off"}]]
-
-
-def added_text(song):
-    return (f"✅ Đã thêm bài mới:\n🎵 <b>{esc(song['title'])}</b>\n👤 {esc(song['artists'])}\n"
-            f"📅 Day {esc(song['day'])} | {esc(song['genre'])}")
-
-
-def canonical_artists(artists, songs):
-    """The spelling already in the list ("Vstra" -> "VSTRA"), so a leaderboard doesn't split one artist
-    in two. Only case, accents, punctuation and spaces are set aside: "Hà Anh Tuấn" and "Hồ Anh Tuấn"
-    stay two people."""
-    def key(a):
-        return re.sub(r"\s", "", normalize_title(a))
-
-    spellings = {}
-    for s in songs:
-        for a in split_artists(s["artists"]):
-            k = key(a)
-            if k:
-                spellings.setdefault(k, {})
-                spellings[k][a] = spellings[k].get(a, 0) + 1
-    out = []
-    for a in split_artists(artists):
-        known = spellings.get(key(a))
-        out.append(max(known, key=lambda x: known[x]) if known else a)
-    return ", ".join(out)
-
-
-def find_duplicate(title, artists, songs):
-    """Every row is held to both thresholds before ranking, so a near miss with a higher combined
-    score can't hide a real match."""
-    best = None
-    for s in songs:
-        t = similarity(title, s["title"].strip())
-        if t < DUP_TITLE_MIN:
-            continue
-        a = best_artist_similarity(artists, s["artists"].strip())
-        if a < DUP_ARTIST_MIN:
-            continue
-        combined = t * 0.72 + a * 0.28
-        if best is None or combined > best["combined"]:
-            best = {"title": s["title"].strip(), "artists": s["artists"].strip(), "day": s["day"],
-                    "genre": s["genre"].upper(), "combined": combined}
-    return best
-
-
-def find_hold_conflict(title, artists, songs, holds):
-    """The same song already in Songs or held. A hold may leave out the artist, so a missing one on
-    either side needs only the title to match."""
-    def same(t, a):
-        return similarity(title, t) >= DUP_TITLE_MIN and (not artists or not a or best_artist_similarity(artists, a) >= DUP_ARTIST_MIN)
-
-    for s in songs:
-        if same(s["title"].strip(), s["artists"].strip()):
-            return {"title": s["title"].strip(), "artists": s["artists"].strip(), "day": s["day"],
-                    "genre": s["genre"].strip().upper(), "isHold": False}
-    for h in holds:
-        if same(h["title"].strip(), (h["artists"] or "").strip()):
-            return {"title": h["title"].strip(), "artists": (h["artists"] or "").strip(), "isHold": True}
-    return None
-
-
-def search_songs(query, songs, holds):
-    """ "day 26" and a genre's name list songs, newest first; anything else is a fuzzy match over
-    Songs and OnHold. A score of None hides the % in the results."""
-    day = re.fullmatch(r"day\s*([0-9]+)", query.strip(), flags=re.I)
-    genre = parse_genre(query)
-    found = []
-    for s in songs:
-        title, artists, genre_of = s["title"].strip(), s["artists"].strip(), s["genre"].strip().upper()
-        if not title or not artists or genre_of not in GENRES:
-            continue
-        if day or genre:
-            if (s["day"] == int(day.group(1))) if day else genre_of == genre:
-                found.append({"title": title, "artists": artists, "day": s["day"], "genre": genre_of, "score": None, "isHold": False})
-            continue
-        score = search_score(query, title, artists)
-        if score:
-            found.append({"title": title, "artists": artists, "day": s["day"], "genre": genre_of, "score": score, "isHold": False})
-    if day or genre:
-        return sorted(found, key=lambda r: -r["day"])
-    for h in holds:
-        title = h["title"].strip()
-        if not title:
-            continue
-        score = search_score(query, title, (h["artists"] or "").strip())
-        if score:
-            found.append({"title": title, "artists": (h["artists"] or "").strip(), "note": (h["note"] or "").strip(),
-                          "score": score, "isHold": True})
-    return sorted(found, key=lambda r: (-r["score"], r["isHold"], collation(r["title"])))
-
-
 # ---- polling ---------------------------------------------------------------------------------------
 
 class Poller:
-    """Asks Telegram for messages, one at a time, and keeps going whatever happens. The offset is
-    saved before an update is handled: one that crashes the bot is skipped next time rather than
-    added twice, as the script's webhook, which always answered OK, also did."""
+    """Asks Telegram for the bot's messages, one at a time, and keeps going whatever happens. The offset
+    is saved before an update is handled: one that crashes the bot is skipped next time rather than
+    answered twice, as the script's webhook, which always answered OK, also did."""
 
-    def __init__(self, store, bot, name="bot", offset_key="offset", switch="webhook-off"):
+    OFFSET = "covers_offset"  # the bot's place in its updates ("offset" was the song bot's)
+
+    def __init__(self, store, bot):
         self.store = store
         self.bot = bot
-        self.name = name  # in the log
-        self.offset_key = offset_key  # each bot keeps its own place in its own updates
-        self.switch = switch  # the xrnins.py command that moves its messages here
         self.status = {"state": "starting", "since": now_ms(), "lastPoll": None, "error": ""}
         self.clock = time.monotonic
         self.trouble = None  # while polls don't get through: {"since", "tries", "said"}
@@ -1356,11 +679,11 @@ class Poller:
     def note(self, state, error="", back=""):
         if self.status["state"] != state or self.status["error"] != error:
             self.status = {**self.status, "state": state, "since": now_ms(), "error": error}
-            log(": ".join(part for part in (self.name, state, error, back) if part))
+            log(": ".join(part for part in ("covers bot", state, error, back) if part))
 
     def unanswered(self, state, error):
-        """A poll that didn't get through, or that Telegram was too busy for. About once an hour each
-        bot's connection is reset as it opens, and the next try works; so it is tried again at once,
+        """A poll that didn't get through, or that Telegram was too busy for. About once an hour the
+        connection is reset as it opens, and the next try works; so it is tried again at once,
         and said, in the log and the status, only once it has lasted TROUBLE_S. Returns how long to
         wait before the next try."""
         now = self.clock()
@@ -1380,12 +703,12 @@ class Poller:
 
     def once(self):
         """One getUpdates; returns how long to wait before the next."""
-        offset = int_or(self.store.meta(self.offset_key), 0)
+        offset = int_or(self.store.meta(self.OFFSET), 0)
         # After one that failed, Telegram answers at once instead of holding it: that it's back is
         # known then, not when a whole poll has gone by.
         hold = 0 if self.trouble else POLL_S
         r = self.bot.tg.call("getUpdates", {"offset": offset, "timeout": hold,
-                                            "allowed_updates": ["message", "callback_query"]}, timeout=hold + 15)
+                                            "allowed_updates": ["message"]}, timeout=hold + 15)
         if r is None:
             return self.unanswered("unreachable", f"Telegram didn't answer ({self.bot.tg.lost})")
         code, said = r.get("error_code"), r.get("description", "")
@@ -1399,7 +722,7 @@ class Poller:
             # description tells them apart, and webhook-off does nothing for the second.
             if code == 409 and "webhook" in said.lower():
                 self.note("webhook", "Telegram still sends this bot's messages elsewhere (the Apps Script). "
-                                     f"Run `xrnins.py {self.switch}` to move them here.")
+                                     "Run `xrnins.py webhook-off` to move them here.")
                 return 30
             if code == 409:
                 self.note("twice", f"another copy of the bot is taking its messages; stop the old process ({said})")
@@ -1410,7 +733,7 @@ class Poller:
         for update in r.get("result") or []:
             uid = update.get("update_id")
             if isinstance(uid, int) and uid >= offset:
-                self.store.set_meta(self.offset_key, uid + 1)
+                self.store.set_meta(self.OFFSET, uid + 1)
                 self.bot.handle(update)
         # After the updates, which may have come from another chat.
         self.note(*self.bot.chat.state(), back=back)
@@ -1425,47 +748,6 @@ class Poller:
                 wait = 15
             if wait:
                 time.sleep(wait)
-
-
-# ---- the reminder ------------------------------------------------------------------------------------
-
-class Reminder:
-    """Once a day, at the hour /remind picked on the owner's clock, the song bot says so if no song has
-    tomorrow's day number yet: a daily list lives on not missing a day. The day numbers are the
-    covers' (Day 308 is 2 Dec). A server that was off at the hour says it when it's back, that day."""
-
-    def __init__(self, store, bot, zone=None):
-        self.store = store
-        self.bot = bot
-        self.zone = zone or load_zone(COVER_ZONE)
-
-    def tick(self, now=None):
-        """Says it if it's time; returns how long to wait before looking again."""
-        hour = remind_hour(self.store)
-        if hour is None:
-            return 60
-        if self.zone is None or self.bot.chat.problem():
-            return 3600  # the poller and the cover bot already say why
-        now = now or datetime.datetime.now(self.zone)
-        tomorrow = cover_day(now.date()) + 1
-        if now.hour < hour or int_or(self.store.meta("remind_day"), 0) >= tomorrow:
-            return 60
-        if not any(s["day"] == tomorrow and s["title"].strip() for s in self.store.songs()):
-            r = self.bot.tg.call("sendMessage", {"chat_id": self.bot.chat.id, "text": f"⏰ Day {tomorrow} chưa có bài."})
-            code = (r or {}).get("error_code")
-            if r is None or code == 429 or (isinstance(code, int) and code >= 500):
-                return 300
-        self.store.set_meta("remind_day", tomorrow)
-        return 60
-
-    def run(self):
-        while True:
-            try:
-                wait = self.tick()
-            except Exception as e:  # noqa: BLE001 - like the bots, the loop outlives anything one tick does
-                log(f"reminder: {type(e).__name__}: {e}")
-                wait = 300
-            time.sleep(wait)
 
 
 # ---- the daily cover -------------------------------------------------------------------------------
@@ -1511,15 +793,14 @@ def cover_file(day):
 class Covers:
     """coverbot.gs, the Daily Story Bot: at 2am Sydney time it sends that day's cover to its one
     chat, and /sendnow sends it at once. The covers are covers/Day_<n>.png beside the songs, where
-    the script searched a Drive folder. It's a bot of its own, with its own token, and only knows
-    /start and /sendnow. Unlike the script it keeps a cover once sent (a year of them is 38 MB),
-    and it notes the day it last sent, so a restart never sends one twice and a server that was off
-    at 2am sends that day's when it's back."""
+    the script searched a Drive folder. It only knows /start and /sendnow. Unlike the script it keeps a
+    cover once sent (a year of them is 38 MB), and it notes the day it last sent, so a restart never
+    sends one twice and a server that was off at 2am sends that day's when it's back."""
 
     def __init__(self, store, tg, allowed_chat, folder, zone=None):
         self.store = store
         self.tg = tg
-        self.chat = Chat(allowed_chat, 'under "covers" in bot.json', "covers bot")
+        self.chat = Chat(allowed_chat)
         self.folder = folder
         self.zone = zone or load_zone(COVER_ZONE)
         self.lock = threading.Lock()  # the 2am send and /sendnow, never both at once
@@ -1684,14 +965,9 @@ class Covers:
                     return
                 self.send("⏳ Đang lấy ảnh, đợi chút nhé...")
                 self.settle(cover_day(self.now().date()), asked=True)
-        except Exception as err:  # noqa: BLE001 - as the song bot does: say so in the chat, keep going
+        except Exception as err:  # noqa: BLE001 - as the script did: say so in the chat, keep going
             log(f"covers: update {update.get('update_id')}: {type(err).__name__}: {err}")
             self.tg.call("sendMessage", {"chat_id": chat, "text": f"❌ CRASH LOG:\n{type(err).__name__}: {err}"})
-
-
-def covers_poller(store, covers):
-    """The Daily Story Bot's own poller: its place in its own updates, and its own switch."""
-    return Poller(store, covers, name="covers bot", offset_key="covers_offset", switch="webhook-off --covers")
 
 
 def cover_days(folder):
@@ -1840,7 +1116,6 @@ def video_id(text):
     return m.group(1) if m else None
 
 
-YT_LINK = re.compile(r"(?:https?://)?(?:[A-Za-z0-9-]+\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:/\S*)?", re.I)
 YT_OEMBED = "https://www.youtube.com/oembed"
 YT_READ_KEEP_S = 3600  # a video read for a link is remembered this long, for the song added from it
 # What a video's name has around the song's title: bracketed or split off, they go.
@@ -1848,20 +1123,10 @@ YT_DECOR = ("official", "mv", "m v", "music video", "video", "audio", "lyric", "
             "4k", "hd", "hq", "mp3", "vietsub", "engsub", "color coded", "remaster", "remastered")
 
 
-def youtube_link(text):
-    """The video a YouTube or YouTube Music link in [text] names; "" for a YouTube link that names
-    none (a channel, a playlist); None when there's no YouTube link. A bare id isn't a link here: a
-    title can be 11 letters."""
-    m = YT_LINK.search(str(text or ""))
-    if not m:
-        return None
-    return video_id(m.group(0)) or ""
-
-
 def song_from_video(name, channel):
     """(title, artists) as a video's name and channel say them: "Artist - Title (Official MV)",
     "Artist「Title」", "TITLE | ARTIST | OFFICIAL MV", or a YouTube Music "Artist - Topic" channel with
-    the title alone. A guess to be put right, which the bot and the page offer before adding."""
+    the title alone. A guess to be put right, which the page offers before adding."""
     name, channel = re.sub(r"\s+", " ", str(name or "")).strip(), re.sub(r"\s+", " ", str(channel or "")).strip()
 
     def decor(part):
@@ -2052,7 +1317,7 @@ class Playlist:
         return doc.get("used", 0) if isinstance(doc, dict) and doc.get("day") == self.today() else 0
 
     def add_used(self, key, units):
-        with self.store.lock:  # the bot and the page read videos through it too, from their own threads
+        with self.store.lock:  # the page reads videos through it too, from its own threads
             self.store.set_meta(key, json.dumps({"day": self.today(), "used": self.used(key) + units}))
 
     def spend(self, kind):
@@ -2373,7 +1638,7 @@ class Playlist:
         while True:
             try:
                 wait = self.once()
-            except Exception as e:  # noqa: BLE001 - like the bots, it outlives anything one pass does
+            except Exception as e:  # noqa: BLE001 - like the poller, it outlives anything one pass does
                 self.note("error", f"{type(e).__name__}: {e}")
                 wait = YT_RETRY_S
             self.store.dirty.wait(wait)  # a song added, changed or deleted wakes it at once
@@ -2476,7 +1741,7 @@ def start_youtube(store, conf):
 def youtube_login(config_path, ask=input, secret=getpass.getpass, say=print, http=http_json, sleep=time.sleep):
     """Signs the server in to the owner's YouTube account with a code typed at google.com/device, and
     picks the playlist: one already there, by its link, or a new one. Writes it all under "youtube"
-    in bot.json, keeping the bots'."""
+    in bot.json, keeping the rest."""
     path = os.path.expanduser(config_path)
     conf = read_config(path)
     old = conf.get("youtube") if isinstance(conf.get("youtube"), dict) else {}
@@ -2535,7 +1800,7 @@ def youtube_login(config_path, ask=input, secret=getpass.getpass, say=print, htt
         chosen = str(made.get("id") or "")
         if not YT_LIST_ID.fullmatch(chosen):
             raise SystemExit("YouTube made no playlist; nothing was written.")
-    conf = read_config(path)  # as it is now, in case a bot was set meanwhile
+    conf = read_config(path)  # as it is now, in case the bot was set meanwhile
     conf["youtube"] = {"client_id": client_id, "client_secret": client_secret,
                        "refresh_token": token["refresh_token"], "playlist": chosen}
     write_config(path, conf)
@@ -2630,9 +1895,8 @@ def keep_videos(store, before, tubes):
 
 
 def import_xlsx(store, path, replace=False):
-    """Songs and OnHold from an export of the sheet. Each keeps its sheet row as its id, so the
-    buttons on the script's old messages still find it, and its video, if the playlist found it one
-    (see keep_videos). Returns what was read, for the report."""
+    """Songs and OnHold from an export of the sheet. Each keeps its sheet row as its id, and its
+    video, if the playlist found it one (see keep_videos). Returns what was read, for the report."""
     sheets = {name.lower(): rows for name, rows in read_xlsx(path).items()}
     if "songs" not in sheets:
         raise SystemExit("no Songs sheet in that file")
@@ -3435,7 +2699,7 @@ class Handler(BaseHTTPRequestHandler):
     # second back until the caller's delayed ACK, 40 ms later: every request after the first.
     disable_nagle_algorithm = True
     timeout = 60
-    app = None  # set by serve(): {"store", "login", "poller", "web"}
+    app = None  # set by serve(): {"store", "login", "covers", "web"} and the rest
     served = 0  # requests answered on this connection
 
     def handle_one_request(self):
@@ -3571,7 +2835,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             store = self.app["store"]
             if path == "/api/status":
-                status = dict(self.app["poller"].status) if self.app["poller"] else {"state": "off", "error": "no bot token"}
+                status = {}
                 if self.app.get("covers"):
                     covers, poller = self.app["covers"]
                     status["covers"] = {"bot": poller.status, "send": covers.view()}
@@ -3761,49 +3025,30 @@ def read_config(path):
     return doc if isinstance(doc, dict) else {}
 
 
-def need_token(config_path, covers=False):
-    conf = read_config(config_path)
-    if covers:
-        conf = conf.get("covers") if isinstance(conf.get("covers"), dict) else {}
-    token = str(conf.get("token") or "").strip()
-    if not token and covers:
-        raise SystemExit(f'no "covers" bot in {config_path}; it holds {{..., "covers": {{"token": "...", "chat": "..."}}}}')
+def covers_section(conf):
+    """The Daily Story Bot's part of bot.json, {} when there's none."""
+    return conf["covers"] if isinstance(conf.get("covers"), dict) else {}
+
+
+def need_token(config_path):
+    section = covers_section(read_config(config_path))
+    token = str(section.get("token") or "").strip()
     if not token:
-        raise SystemExit(f'no bot token in {config_path}; it holds {{"token": "...", "chat": "..."}}')
-    return token, str(conf.get("chat") or "").strip()
+        raise SystemExit(f'no "covers" bot in {config_path}; it holds {{"covers": {{"token": "...", "chat": "..."}}}}')
+    return token, str(section.get("chat") or "").strip()
 
 
-def checked_bot(token, chat):
-    """The token and chat a setup command was given, stripped, or SystemExit saying what's wrong
-    with them. The chat is the number Telegram gives it: a "<your chat id>" pasted where it goes
-    made the song bot ignore every message for three days."""
+def set_covers_bot(config_path, token, chat):
+    """Puts the Daily Story Bot's token and chat under "covers" in bot.json, keeping the rest. The chat
+    is the number Telegram gives it: a "<your chat id>" pasted where it goes once made a bot ignore
+    every message for three days."""
     token, chat = token.strip(), chat.strip()
     if not token:
         raise SystemExit("No token; nothing was written.")
     if not CHAT_ID.fullmatch(chat):
         raise SystemExit("The chat id is a number, such as 123456789 (a group's starts with -); nothing was written.")
-    return token, chat
-
-
-def set_song_bot(config_path, token, chat):
-    """Puts the song bot's token and chat in bot.json, keeping the Daily Story Bot's."""
-    token, chat = checked_bot(token, chat)
     path = os.path.expanduser(config_path)
     conf = read_config(path)
-    covers = conf.get("covers") if isinstance(conf.get("covers"), dict) else {}
-    if token == str(covers.get("token") or "").strip():
-        raise SystemExit("That's the Daily Story Bot's token; the song bot has one of its own. Nothing was written.")
-    conf["token"], conf["chat"] = token, chat
-    write_config(path, conf)
-
-
-def set_covers_bot(config_path, token, chat):
-    """Puts the Daily Story Bot's token and chat under "covers" in bot.json, keeping the rest."""
-    token, chat = checked_bot(token, chat)
-    path = os.path.expanduser(config_path)
-    conf = read_config(path)
-    if token == str(conf.get("token") or "").strip():
-        raise SystemExit("That's the song bot's token; the Daily Story Bot has one of its own. Nothing was written.")
     conf["covers"] = {"token": token, "chat": chat}
     write_config(path, conf)
 
@@ -3820,20 +3065,16 @@ def write_config(path, conf):
     os.replace(tmp, path)
 
 
-def start_covers(store, conf, data, song_token):
+def start_covers(store, conf, data):
     """The Daily Story Bot, when bot.json has a "covers" bot: its 2am sends and its poller, each in
     a thread. None when there's none."""
-    section = conf.get("covers") if isinstance(conf.get("covers"), dict) else {}
+    section = covers_section(conf)
     token = str(section.get("token") or "").strip()
     if not token:
         return None
-    if token == song_token:
-        # One token polled twice is two copies of one bot, each told by Telegram the other is running.
-        log('covers: the "covers" token is the song bot\'s; the Daily Story Bot has a token of its own')
-        return None
     covers = Covers(store, Telegram(token), section.get("chat"), os.path.join(data, "covers"))
     covers.first_start()
-    poller = covers_poller(store, covers)
+    poller = Poller(store, covers)
     threading.Thread(target=covers.run, daemon=True).start()
     threading.Thread(target=poller.run, daemon=True).start()
     return covers, poller
@@ -3849,21 +3090,10 @@ class Server(ThreadingHTTPServer):
 def serve(args):
     store = Store(os.path.expanduser(args.data))
     conf = read_config(args.config)
-    token = str(conf.get("token") or "").strip()
-    poller = None
-    if token:
-        poller = Poller(store, Bot(store, Telegram(token), conf.get("chat")))
-        threading.Thread(target=poller.run, daemon=True).start()
-        threading.Thread(target=Reminder(store, poller.bot).run, daemon=True).start()
-    else:
-        log(f"no bot token in {args.config}: the page runs, the bot doesn't")
     keeper = start_youtube(store, conf)
-    videos = VideoReader(keeper)
-    if poller:
-        poller.bot.videos = videos
-    Handler.app = {"store": store, "login": Login(os.path.expanduser(args.users)), "poller": poller,
-                   "covers": start_covers(store, conf, os.path.expanduser(args.data), token),
-                   "youtube": keeper, "videos": videos, "web": os.path.expanduser(args.web),
+    Handler.app = {"store": store, "login": Login(os.path.expanduser(args.users)),
+                   "covers": start_covers(store, conf, os.path.expanduser(args.data)),
+                   "youtube": keeper, "videos": VideoReader(keeper), "web": os.path.expanduser(args.web),
                    "coversFolder": os.path.join(os.path.expanduser(args.data), "covers")}
     srv = Server((args.host, args.port), Handler)
     log(f"xrnins on http://{args.host}:{args.port}, data in {store.path}")
@@ -3884,16 +3114,16 @@ def main(argv=None):
         if r["videos"] or r["videosOut"]:
             print(f"Videos: {r['videos']} kept with their songs, {r['videosOut']} of songs no longer there to come out of the playlist.")
         if r["oddGenre"] or r["noDay"]:
-            print(f"Of the songs, {r['oddGenre']} have a genre the bot doesn't know and {r['noDay']} have no day; "
+            print(f"Of the songs, {r['oddGenre']} have an unknown genre and {r['noDay']} have no day; "
                   "they're kept, and the page shows them.")
         return
     if argv[:1] in (["check"], ["webhook-off"]):
         p = argparse.ArgumentParser(prog=f"xrnins.py {argv[0]}")
         p.add_argument("--config", required=True)
-        p.add_argument("--covers", action="store_true", help='the Daily Story Bot ("covers" in bot.json), not the song bot')
-        p.add_argument("--data", help="with check --covers: where the covers folder is, to say how far they go")
+        p.add_argument("--covers", action="store_true", help=argparse.SUPPRESS)  # from when there were two bots
+        p.add_argument("--data", help="with check: where the covers folder is, to say how far they go")
         a = p.parse_args(argv[1:])
-        token, chat = need_token(a.config, a.covers)
+        token, chat = need_token(a.config)
         tg = Telegram(token)
         if argv[0] == "check":
             me = tg.call("getMe") or {}
@@ -3901,41 +3131,32 @@ def main(argv=None):
             if not me.get("ok"):
                 raise SystemExit(f"Telegram refused the token: {me.get('description', 'no answer')}")
             url = (hook.get("url") or "").partition("?")[0]  # the rest is the script's key
-            fault = Chat(chat, 'under "covers" in bot.json' if a.covers else "in bot.json", "").fault()
-            who = f"no one: {fault}; `xrnins.py {'covers-bot' if a.covers else 'song-bot'}` sets it" if fault else chat
+            fault = Chat(chat).fault()
+            who = f"no one: {fault}; `xrnins.py covers-bot` sets it" if fault else chat
             print(f"Bot: @{me['result'].get('username')} · answers {who}")
             if url:
                 print(f"Messages go to: {url} (the Apps Script) · {hook.get('pending_update_count', 0)} waiting")
             else:
                 print("Messages go to: whoever asks, which is this server")
-            if a.covers:
-                zone = load_zone(COVER_ZONE)
-                if zone is None:
-                    print(f"Time zone: Python has no data for {COVER_ZONE}, so no cover goes out (pip install tzdata)")
-                elif a.data:
-                    today = cover_day(datetime.datetime.now(zone).date())
-                    print(covers_summary(os.path.join(os.path.expanduser(a.data), "covers"), today))
+            zone = load_zone(COVER_ZONE)
+            if zone is None:
+                print(f"Time zone: Python has no data for {COVER_ZONE}, so no cover goes out (pip install tzdata)")
+            elif a.data:
+                today = cover_day(datetime.datetime.now(zone).date())
+                print(covers_summary(os.path.join(os.path.expanduser(a.data), "covers"), today))
             return
         r = tg.call("deleteWebhook", {"drop_pending_updates": False}) or {}
         if not r.get("ok"):
             raise SystemExit(f"Telegram didn't take it: {r.get('description', 'no answer')}")
-        tg.call("setMyCommands", {"commands": COVER_COMMANDS if a.covers else COMMANDS})
+        tg.call("setMyCommands", {"commands": COVER_COMMANDS})
         print("Done: Telegram stops posting to the Apps Script, and the bot here picks messages up within a minute.")
-        return
-    if argv[:1] == ["song-bot"]:
-        p = argparse.ArgumentParser(prog="xrnins.py song-bot",
-                                    description="asks for the song bot's token and chat, and puts them in bot.json")
-        p.add_argument("--config", required=True)
-        a = p.parse_args(argv[1:])
-        os.makedirs(os.path.dirname(os.path.abspath(os.path.expanduser(a.config))), mode=0o700, exist_ok=True)
-        set_song_bot(a.config, getpass.getpass("Song bot token: "), input("Chat id: "))
-        print(f"Written in {a.config}. Restart xrnins to start the bot.")
         return
     if argv[:1] == ["covers-bot"]:
         p = argparse.ArgumentParser(prog="xrnins.py covers-bot",
                                     description="asks for the Daily Story Bot's token and chat, and puts them in bot.json")
         p.add_argument("--config", required=True)
         a = p.parse_args(argv[1:])
+        os.makedirs(os.path.dirname(os.path.abspath(os.path.expanduser(a.config))), mode=0o700, exist_ok=True)
         set_covers_bot(a.config, getpass.getpass("Daily Story Bot token: "), input("Chat id: "))
         print(f'Written under "covers" in {a.config}. Restart xrnins to start the bot.')
         return
@@ -3965,7 +3186,7 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=5239)
     p.add_argument("--data", required=True, help="where xrnins.sqlite lives")
     p.add_argument("--users", required=True, help="htpasswd file with bcrypt hashes, shared with the sync servers")
-    p.add_argument("--config", required=True, help='bot.json: {"token": ..., "chat": ...}')
+    p.add_argument("--config", required=True, help='bot.json: {"covers": {"token": ..., "chat": ...}, "youtube": ...}')
     p.add_argument("--web", default=os.path.join(here, "web"))
     serve(p.parse_args(argv))
 

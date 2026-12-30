@@ -49,7 +49,7 @@ const api = createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
     return res.end(readFileSync(file));
   }
-  if (req.method === 'GET') return answer(200, path === 'api/data' ? { ...db, nextDay: 1 + Math.max(...db.songs.map((s) => s.day)) } : { state: 'ok' });
+  if (req.method === 'GET') return answer(200, path === 'api/data' ? { ...db, nextDay: 1 + Math.max(...db.songs.map((s) => s.day)) } : {});
   let text = '';
   for await (const part of req) text += part;
   const body = text ? JSON.parse(text) : null;

@@ -2,7 +2,7 @@
 // Everything a person typed goes in through textContent: the host is shared with other apps' pages.
 
 import {
-  botLabel, coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
+  coverFigure, coverLabel, dashboard, failLabel, holdDrop, holdList, linkedSong, linkedVideo, movedHolds, NO_GENRE, playlistCount, randomPick,
   saveLabel, secondClick, shouldRefresh, songList, tubeChange, tubeLabel, tubeMark, videoOf, watchLink,
 } from './model.js';
 
@@ -59,7 +59,7 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Fills a cell with its genre's colour from the sheet, or marks a genre the bot doesn't know.
+// Fills a cell with its genre's colour from the sheet, or marks a genre it doesn't know.
 function tint(node, genre) {
   const color = data.colors[genre];
   node.classList.add('g');
@@ -174,7 +174,7 @@ function followLink() {
   renderSongs();
   document.querySelector('#songs tr.picked')?.scrollIntoView({ block: 'center' });
 }
-// The songs are read again first: it may be one the bot added since.
+// The songs are read again first: it may be one added elsewhere since.
 window.addEventListener('hashchange', () => { if (!open) load({ quiet: true }); });
 
 // Escape puts a row being fixed back as it was, wherever the focus is.
@@ -211,7 +211,7 @@ function showFailure(err) {
 
 $('#retry').addEventListener('click', () => load());
 
-// Shown again (the tab, or the hub window it lives in, gets focus): the songs the bot added since.
+// Shown again (the tab, or the hub window it lives in, gets focus): the songs added elsewhere since.
 function refresh() {
   if (shouldRefresh({ hidden: document.hidden, shown: !$('#app').hidden, editing: open !== null, loading, last: loadedAt, now: performance.now() })) {
     load({ quiet: true });
@@ -287,12 +287,12 @@ async function load({ quiet = false } = {}) {
   }
   if (fresh || !quiet) render();
   followLink();
-  api('api/status').then(showBot).catch(() => {});
+  api('api/status').then(showStatus).catch(() => {});
 }
 
-function showBot(status) {
-  const banner = $('#bot');
-  const words = [botLabel(status), coverLabel(status.covers), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
+function showStatus(status) {
+  const banner = $('#status');
+  const words = [coverLabel(status.covers), tubeLabel(status.youtube)].filter(Boolean).join(' · ');
   banner.hidden = !words;
   if (words) banner.textContent = words;
   const figure = coverFigure(status.covers);
@@ -808,7 +808,7 @@ for (const opener of document.querySelectorAll('.opener')) {
 
 // ---- writing ----------------------------------------------------------------------------------------
 
-// [record] is the one a form is fixing: a save that lost a race with the bot keeps that form and
+// [record] is the one a form is fixing: a save that lost a race with another device keeps that form and
 // what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
 // closed the form and threw the typing away. [table] and [id] name the record this is about, whose
 // row closes once it's done; a row open for another stays, with what's typed in it.

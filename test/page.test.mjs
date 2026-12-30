@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  botLabel, coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, randomPick, saveLabel, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
+  coverFigure, coverLabel, dashboard, DOUBLE_MS, failLabel, holdDrop, holdList, movedHolds, NO_GENRE, playlistCount, randomPick, saveLabel, secondClick, songList, TOP_ARTISTS, tubeChange, tubeLabel,
   linkedSong, linkedVideo, REFRESH_GAP_MS, shouldRefresh, tubeMark, videoOf,
 } from '../web/model.js';
 
@@ -185,20 +185,6 @@ test("a change that wasn't saved says so, in the server's words when it has some
   assert.equal(saveLabel({ status: 500, message: '' }), 'Not saved: Error 500');
 });
 
-test("the bot's banner says what's wrong, and a chat that isn't a chat id is one of those", () => {
-  assert.equal(botLabel({ state: 'ok', error: '' }), null, 'running: no banner');
-  assert.equal(botLabel({ state: 'starting', error: '' }), null);
-  assert.equal(botLabel({ state: 'nochat', error: 'no "chat" in bot.json, so it answers no one' }), 'Bot off: no chat in bot.json');
-  assert.equal(botLabel({ state: 'badchat', error: 'the "chat" in bot.json is "<your chat id>", which isn\'t a chat id' }),
-    'Bot off: the chat in bot.json isn\'t a chat id');
-  assert.equal(botLabel({ state: 'refused', error: '401: Unauthorized' }), 'Bot: Telegram refused it: 401: Unauthorized');
-});
-
-test('a message from another chat is in the banner, with the chat it came from', () => {
-  const error = 'a message came from chat 4242, but the "chat" in bot.json is 100';
-  assert.equal(botLabel({ state: 'otherchat', error }), `Bot: ignored another chat: ${error}`);
-});
-
 test('a YouTube link of any kind names its video, as the server reads it', () => {
   for (const link of ['madeup00001', 'https://www.youtube.com/watch?v=madeup00001', 'https://youtu.be/madeup00001?si=x',
     'https://music.youtube.com/watch?v=madeup00001&list=PLmadeup0000001', 'youtube.com/shorts/madeup00001']) {
@@ -266,6 +252,10 @@ test('the banner says when the Daily Story Bot is off, refused or behind, and no
   assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, sent: 0 } }), null, 'a first start has sent nothing yet');
   assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, state: 'missing' } }), 'Cover missing: Day 308');
   assert.equal(coverLabel({ bot: { state: 'ok' }, send: { ...send, state: 'low', last: 320 } }), 'Covers end at Day 320 · 12 left');
+  const badchat = { state: 'badchat', error: 'the "chat" under "covers" in bot.json is "<your chat id>", which isn\'t a chat id' };
+  assert.equal(coverLabel({ bot: badchat, send }), "Covers bot off: the chat in bot.json isn't a chat id");
+  const otherchat = { state: 'otherchat', error: 'a message came from chat 4242, but the "chat" under "covers" in bot.json is 100' };
+  assert.equal(coverLabel({ bot: otherchat, send }), `Covers bot: ignored another chat: ${otherchat.error}`);
   // The same fault in both halves is said once.
   assert.equal(coverLabel({ bot: { state: 'nochat' }, send: { ...send, state: 'nochat' } }), 'Covers bot off: no chat in bot.json');
 });

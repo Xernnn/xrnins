@@ -4,73 +4,24 @@
 
 <h1 align="center">xrnins</h1>
 
-The song-of-the-day list, kept by a Telegram bot. Send it a song (title, artist, genre, one per
-line) and it becomes the next day's; it warns about a song that's already there, keeps an OnHold
-list of songs for later, searches by title, artist, genre or "day 26", and shows leaderboards. A
-page on the home server looks like the sheet did, with its Dashboard, Songs and OnHold tabs, and
-lets you fix or delete anything. The same program also runs a second bot, the Daily Story Bot,
-which sends the day's cover image at 2am Sydney time, and, once signed in, it keeps every song in
-a YouTube playlist on your account.
+The song-of-the-day list, on a page of your own. Paste a YouTube link or type a song's title, artist
+and genre, and it becomes the next day's; an OnHold list keeps songs for later. The page, on the
+home server, looks like the Google Sheet it replaced, with its Dashboard, Songs and OnHold tabs, and
+lets you fix or delete anything. The same program runs the Daily Story Bot, a Telegram bot which
+sends the day's cover image at 2am Sydney time, and, once signed in, it keeps every song in a YouTube
+playlist on your account.
 
-Both bots used to be Google Apps Scripts: the song bot bound to a Google Sheet, the cover bot
-reading a Google Drive folder. Those scripts are kept in [apps-script/](apps-script/) as the record
-of what the bots did. This is the same pair, word for word in Vietnamese, with the songs in an
-SQLite file and the covers in a folder on the home server, and nothing at Google. It is one Python
-file, [server/xrnins.py](server/xrnins.py) (standard library plus `bcrypt`), and a page in
-[web/](web/) with no build step.
+It used to be two Google Apps Scripts: a song bot bound to the sheet, and the cover bot reading a
+Google Drive folder. Those scripts are kept in [apps-script/](apps-script/) as the record of what the
+bots did. The song bot moved here in November 2026 and was removed that December: the page does what
+it did, all but its reminder. Nothing is at Google now: the songs are in an SQLite file and the covers
+in a folder on the home server. It is one Python file, [server/xrnins.py](server/xrnins.py) (standard
+library plus `bcrypt`), and a page in [web/](web/) with no build step.
 
 ![The Dashboard: each artist's songs under their name, in their genre's colour, with the Summary, Artist and Genre counts beside them. The title bar says 40 songs, 5 on hold, and covers to Day 600, 266 left](docs/screenshots/dashboard.png)
 
 *The Dashboard, as the sheet had it: the Genre Filter and Sort Day cells, each artist's songs under
 their name, and the counts beside them. Every song in these pictures is made up.*
-
-## The song bot
-
-It answers one chat (the `chat` in `bot.json`) and nothing else. Its messages are in Vietnamese, as
-the script's were.
-
-- **Adding.** Any message that isn't a command is a song: title, artist(s) and genre on up to three
-  lines. With only a title it asks for the artist; without a genre it shows a button for each one
-  (VPOP, USUK, JPOP, MISC, KPOP, GAME, INST, VOCALOID; "US-UK", "j pop", "voca" and the like are
-  understood). The song takes the next day number. `/add` with the lines after it does the same.
-- **Adding from a link.** A YouTube or YouTube Music link (on its own, or after `/add`) reads the
-  video's name and channel, offers the title and artist made of them ("Artist - Title (Official
-  MV)", "Artist「Title」", a YouTube Music "Artist - Topic" channel) with the genre buttons and a ▶
-  line naming the video, and adds the song with that video as its own, so the playlist doesn't
-  search for one. Lines sent then put the title and artist right and keep the video; lines after
-  the link do the same at once. The video is read through YouTube's oEmbed, which takes none of
-  the day's units, or, for one oEmbed won't show, through the playlist's sign-in (1 unit). A video
-  that is already another song's is asked about first.
-- **What it checks first.** A song that looks like one already in Songs (by title and artist, with
-  the script's fuzzy match) gets a warning with that song's day and genre, and "add anyway" or
-  "cancel". An artist typed in another spelling of one already there ("Vstra" for "VSTRA") is
-  saved in the spelling already used, so leaderboards don't split one artist in two, and the reply
-  says so. A song that is also on hold says that too.
-- **After adding.** The reply has an Undo button, and a "remove from OnHold" button when the song
-  was held. Both find their song by its id and title, so they still work on old messages.
-- **OnHold.** `/hold` with title, artist and a note (only the title is needed) puts a song aside. A
-  song already held or already in Songs is asked about first.
-- **Search.** `/search` by title or artist (fuzzy, Songs and OnHold together, with a match
-  percentage), by genre name, or `day 26`. Five results a page, with page buttons that keep
-  working for six hours.
-- **Stats.** `/stats` gives the count, the newest day, and buttons for the Genre Leaderboard, the
-  Artist Leaderboard (top 15), the artist leaderboard for one genre, and the OnHold list, eight a
-  page, in the order the page gives them, where each entry can be added as a song or deleted (after
-  a confirmation). An entry that already has its artist and genre is added at once.
-- **Reminder.** `/remind` picks an hour (or `/remind 21`, `/remind off`): from then on, at that hour
-  Sydney time, the bot says "⏰ Day 296 chưa có bài." once if no song has tomorrow's day number
-  yet, and nothing if one has. It's off until an hour is picked; one already past when it's picked
-  starts the next day.
-- **The rest.** `/cancel` drops what the bot was waiting for, and a question it asked lapses after
-  an hour, so a new song is never taken as the answer to an old one. A mistyped command is
-  answered as such rather than added as a song called "/serch". An error in the bot is sent to the
-  chat as a crash line and the bot carries on.
-
-<img src="docs/screenshots/bot-songs.png" width="440" alt="A transcript of the song bot: /add with a new song and its reply with an Undo button; a song already in the list and the bot's warning with Add anyway and Cancel; /search paper with two results; /stats with its menu, then the Genre Leaderboard it turns into; /hold and its reply">
-
-*The song bot's real replies: `server/xrnins.py`, unchanged, run on the laptop against a
-stand-in for Telegram's Bot API, and sent made-up messages. Shown as a plain transcript, not as
-Telegram draws it.*
 
 ## The page
 
@@ -94,8 +45,7 @@ same columns, full width, with the top rows frozen while the rest scrolls:
   (an unknown genre, no day) are still listed here so they can be fixed.
 - **OnHold:** Title, Artist(s), Genre (which can wait) and Note, with a genre filter (or "No
   genre"), a row to add to, and Add as a song, Fix and Delete. Drag a row by its ⠿ grip to move it
-  (a finger works too), or focus the grip and press the up and down arrows; the bot's OnHold list
-  keeps the same order. Random picks one of the holds on show (the filter and Find count), picks
+  (a finger works too), or focus the grip and press the up and down arrows. Random picks one of the holds on show (the filter and Find count), picks
   it out and scrolls to it; pressed again, it picks another. Fix changes the hold where it stands. Add as a song opens a different form
   in green: the song it will be, in its genre's colour, with its day (the next one unless typed) and,
   once there's a playlist, its YouTube link; its button says the day it goes in as.
@@ -111,17 +61,16 @@ Escape puts a row being fixed back as it was.
 `#song/<id>` in the address, which xrnhub's search opens a song with, shows that song picked out in
 Songs, without opening it to be fixed.
 
-A change made on the page while the bot changed the same song (or another tab did) isn't lost: the
-save is refused with the song as it is now, and the form keeps what was typed. A banner under the
-title bar says when the bot isn't running, can't reach Telegram or isn't hearing its chat ("Bot
-off: no token in bot.json", "Bot off: the chat in bot.json isn't a chat id", "Bot: can't reach
-Telegram", "Bot: ignored another chat: a message came from chat 4242, but the "chat" in bot.json
-is 100", "Bot: two copies running" and so on), and the same of the Daily Story Bot ("Covers bot
-off", "Covers bot: Telegram refused it", "Cover missing: Day 309", "Cover not sent: Day 309",
-"Covers end at Day 600 · 25 left"); with both bots running there is none. The title bar shows how
-far the covers go ("Covers to Day 600 · 292 left"). The page loads the songs again when it's shown
-again (the tab, or the hub window, gets focus), unless a row is open being fixed, so a song added
-through the bot shows. The page follows the device's light or dark setting.
+A change made while another device (or another tab) changed the same song isn't lost: the save is
+refused with the song as it is now, and the form keeps what was typed. A banner under the title bar
+says when the Daily Story Bot isn't sending: "Covers bot off", "Covers bot off: the chat in bot.json
+isn't a chat id", "Covers bot: can't reach Telegram", "Covers bot: Telegram refused it", "Covers bot:
+two copies running", "Covers bot: ignored another chat: a message came from chat 4242, but the "chat"
+under "covers" in bot.json is 100", "Cover missing: Day 309", "Cover not sent: Day 309", "Covers end
+at Day 600 · 25 left" and so on; when all is well there is none. The title bar shows how far the
+covers go ("Covers to Day 600 · 292 left"). The page loads the songs again when it's shown again (the
+tab, or the hub window, gets focus), unless a row is open being fixed, so a song added on another
+device shows. The page follows the device's light or dark setting.
 
 <table>
   <tr>
@@ -139,11 +88,10 @@ with the sync password.
 
 ## The daily cover
 
-The Daily Story Bot is a second Telegram bot with its own token, and stays a separate bot. It used
-to be its own Apps Script ([apps-script/coverbot.gs](apps-script/coverbot.gs)) reading a Google
-Drive folder of covers. Each cover is `Day_<n>.png`, Day 263 being 18 Oct 2026. xrnins runs that
-bot too, and keeps the covers on the server, in `~/xrnins/data/covers`. It doesn't make covers;
-they're made elsewhere and copied up.
+The Daily Story Bot is a Telegram bot. It used to be an Apps Script
+([apps-script/coverbot.gs](apps-script/coverbot.gs)) reading a Google Drive folder of covers. Each
+cover is `Day_<n>.png`, Day 263 being 18 Oct 2026. xrnins runs the bot, and keeps the covers on the
+server, in `~/xrnins/data/covers`. It doesn't make covers; they're made elsewhere and copied up.
 
 - At **2am Sydney time**, daylight saving or not, it sends that day's cover to its chat with the
   caption "Day 295's cover · Title — Artist ▶": the song of the same day (the covers and the songs
@@ -162,12 +110,13 @@ they're made elsewhere and copied up.
 - The covers are left out of the server's backups. A year of them is 38 MB, and backups are kept
   for 60 days. Keep the zip they came from.
 - It needs time zone data, which Termux's Python lacks; `deploy.sh` installs `tzdata`. Without it
-  no cover goes out, and the log and `check --covers` say why.
+  no cover goes out, and the log and `check` say why.
 
 <img src="docs/screenshots/bot-cover.png" width="440" alt="A transcript of the Daily Story Bot: /start and its greeting, then /sendnow, its please-wait line, and the day's cover with the caption Day 334's cover · Tàu Đêm — Hà Minh Anh, that day's song">
 
-*The Daily Story Bot's real replies to `/start` and `/sendnow`, recorded the same way, with a
-made-up cover.*
+*The Daily Story Bot's real replies to `/start` and `/sendnow`: `server/xrnins.py`, unchanged, run on
+the laptop against a stand-in for Telegram's Bot API, with a made-up cover. Shown as a plain
+transcript, not as Telegram draws it.*
 
 ## The YouTube playlist
 
@@ -182,7 +131,7 @@ always has.
   says so.
 - **Keeping it.** A new song is in the playlist within a minute, at its day's place. A renamed song
   is searched again and its video swapped in place; a song moved to another day has its video moved;
-  a deleted (or undone) song takes its video with it. Videos you put in the playlist yourself are
+  a deleted song takes its video with it. Videos you put in the playlist yourself are
   left alone, and a video already there when the playlist is first used is taken as its song's
   instead of added twice.
 - **Fixing one.** In Songs, ▶ beside a song opens its video. Fix the song, and its YouTube field
@@ -200,7 +149,7 @@ always has.
   of one day's units. While YouTube says it's busy, it's asked less and less often, and spends at
   most about a quarter of a day's units on it, so the day's song still goes in once it answers. "Playlist 120/313" above the songs says how far it's got.
 - **The sign-in** is a Google OAuth refresh token kept under `"youtube"` in `bot.json`, beside the
-  bots' tokens, readable only by you. If it stops working (you took the access back, or the
+  bot's token, readable only by you. If it stops working (you took the access back, or the
   Google project's app was left in testing, where sign-ins last 7 days), the page's banner says
   "YouTube: signed out" until `youtube-login` is run again.
 
@@ -235,15 +184,14 @@ The log says how it goes, on `youtube:` lines (`youtube: Day 307 is in the playl
 
 ## How it differs from the scripts
 
-- **The bots ask Telegram for messages** (long polling) instead of Telegram posting to a web app, so
-  they need no public address and no webhook key. Each bot keeps its own place in its own updates,
-  saved before an update is handled, so one that crashes the bot is skipped rather than added twice.
-- **Records have ids, not rows.** An imported song keeps its sheet row as its id, so the buttons on
-  the script's old messages (Undo, the OnHold list) still find the right song.
+- **The bot asks Telegram for messages** (long polling) instead of Telegram posting to a web app, so
+  it needs no public address and no webhook key. It keeps its place in its updates, saved before an
+  update is handled, so one that crashes the bot is skipped rather than answered twice.
+- **Records have ids, not rows.** An imported song keeps its sheet row as its id.
 - **The matching is the script's, exactly.** Normalising, the duplicate checks and the search scores
   were run side by side with code.gs on the real list: 57,000 comparisons, none different.
-- **One lock** covers every read and write of the store, so the bot and the page never interleave
-  (what the script needed LockService for).
+- **One lock** covers every read and write of the store, so two requests never interleave (what the
+  script needed LockService for).
 - **Covers are sent from disk**, uploaded with the message, where the script handed Telegram a file
   from Drive.
 
@@ -273,7 +221,7 @@ The API, for completeness (all JSON):
 | `GET /health` | `ok`, no login (for monitoring) |
 | `POST /session`, `DELETE /session` | sign in with Basic auth and get the cookie; sign out |
 | `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day, and each song's video once a playlist is set up |
-| `GET /api/status` | whether each bot is reaching Telegram, the last cover sent (`sent`), the one due by now (`due`) and the last there is (`last`), and how the YouTube playlist is doing |
+| `GET /api/status` | whether the Daily Story Bot is reaching Telegram, the last cover sent (`sent`), the one due by now (`due`) and the last there is (`last`), and how the YouTube playlist is doing |
 | `GET /api/video?link=<link>` | a YouTube link's video: `{video, name, channel, title, artists}`, the title and artists read from its name and channel; 404 when YouTube has no such video |
 | `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
@@ -290,24 +238,26 @@ It runs on the home server as the runit service `xrnins`, on port 5239, publishe
 until 30 November 2026. Its files:
 
 - `~/xrnins/xrnins.py` and `~/xrnins/web/`: what `deploy.sh` copies up.
-- `~/xrnins/data/xrnins.sqlite`: the songs, the holds, and each bot's place and state.
+- `~/xrnins/data/xrnins.sqlite`: the songs, the holds, and the bot's and the playlist's place.
 - `~/xrnins/data/covers/`: the covers.
-- `~/.config/xrnins/bot.json`: the bots' tokens and chats, and the YouTube sign-in, readable only
-  by the owner: `{"token": ..., "chat": ..., "covers": {"token": ..., "chat": ...}, "youtube":
-  {"client_id": ..., "client_secret": ..., "refresh_token": ..., "playlist": ...}}`. Never in this
-  repo.
-- The log: `$PREFIX/var/log/sv/xrnins/current`. A bot says each change of state once:
-  `bot: ok`, `covers bot: ok`, `covers: ok`, or `webhook` (Telegram still sends to the Apps
+- `~/.config/xrnins/bot.json`: the bot's token and chat, and the YouTube sign-in, readable only by
+  the owner: `{"covers": {"token": ..., "chat": ...}, "youtube": {"client_id": ..., "client_secret":
+  ..., "refresh_token": ..., "playlist": ...}}`. Never in this repo. A `"token"` and `"chat"` at its
+  top are the song bot's, from before December 2026: nothing reads them. Take that bot away in
+  Telegram, with BotFather's `/deletebot` (or `/revoke`, which keeps the bot and ends its token), and
+  what the file holds of it is worth nothing.
+- The log: `$PREFIX/var/log/sv/xrnins/current`. The bot says each change of state once:
+  `covers bot: ok`, `covers: ok`, or `webhook` (Telegram still sends to the Apps
   Script), `twice` (another copy is polling with the same token), `nochat`, `badchat` (the chat
   in bot.json isn't a chat id, the number Telegram gives a chat, so it answers no one; said as soon
   as it starts), `otherchat` (a message came from a chat other than bot.json's, until bot.json's
   own chat is heard from again), `unreachable`, `refused`. A connection lost or a busy answer is
   tried again at once and said, here and on the page, only after five minutes of it, and then once
-  more when it's over (`bot: ok: back after 12 min`). The playlist says `youtube: ok`, `quota`
+  more when it's over (`covers bot: ok: back after 12 min`). The playlist says `youtube: ok`, `quota`
   (the day's units are spent), `signin` (run `youtube-login` again), `noplaylist`, `busy` (YouTube said it's busy;
   tried again in five minutes, then ten, doubling to an hour, and once an hour after 1,500 units
-  of busy answers in a day), `unreachable` or `error`. Every update a bot ignores is logged
-  with the chat it came from (`bot: update 812 from chat 4242 ignored: ...`), never with what it
+  of busy answers in a day), `unreachable` or `error`. Every update the bot ignores is logged
+  with the chat it came from (`covers bot: update 812 from chat 4242 ignored: ...`), never with what it
   said, so a wrong chat id in bot.json shows the right one in the log.
 
 `server/deploy.sh [--force] [ssh-host]` (default `homeserver`) installs or updates it. It runs the
@@ -315,7 +265,7 @@ tests first, refuses uncommitted changes to `server/xrnins.py` or `web/` (`--for
 anyway), says which branch and commit it sends, copies the program and its page together, installs
 `tzdata`, makes the service the first time and restarts it after, waits for `/health`, checks
 `/xrnins/health` too (another program on the port wouldn't answer it), publishes `/xrnins`, and
-ends with `check` for each bot. It leaves the songs, the covers and `bot.json` alone. The service's
+ends with `check` for the bot. It leaves the songs, the covers and `bot.json` alone. The service's
 run script calls `~/.local/bin/sv-guard 5239 ~/xrnins/xrnins.py` just before it starts the program,
 as every other service's does, so a copy left running by a dead supervisor is stopped instead of
 holding the port. The guard comes from the home-server repo (`phone/install-sv-guard`); without it
@@ -324,10 +274,8 @@ on the phone, `deploy.sh` changes nothing and says so. At the end it lists what 
 The commands, all on the server:
 
 ```sh
-python ~/xrnins/xrnins.py song-bot --config ~/.config/xrnins/bot.json        # asks for the song bot's token and chat
-python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json          # which bot, which chat, where its messages go
-python ~/xrnins/xrnins.py check --covers --config ~/.config/xrnins/bot.json --data ~/xrnins/data   # and how far the covers go
-python ~/xrnins/xrnins.py webhook-off [--covers] --config ~/.config/xrnins/bot.json   # take a bot's messages from the Apps Script
+python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json --data ~/xrnins/data   # which bot, which chat, where its messages go, how far the covers go
+python ~/xrnins/xrnins.py webhook-off --config ~/.config/xrnins/bot.json     # take the bot's messages from the Apps Script
 python ~/xrnins/xrnins.py import <export.xlsx> --data ~/xrnins/data [--replace]
 python ~/xrnins/xrnins.py covers <zip or folder> --data ~/xrnins/data
 python ~/xrnins/xrnins.py covers-bot --config ~/.config/xrnins/bot.json      # asks for the cover bot's token and chat
@@ -336,45 +284,26 @@ python ~/xrnins/xrnins.py youtube-login --config ~/.config/xrnins/bot.json   # s
 
 ## Moving over from the scripts
 
-Both bots have moved (November 2026). The steps are kept here for setting it up again.
+Both have moved (November 2026). The steps are kept here for setting it up again.
 
-### The song bot
+### The songs
 
-1. Install it: `server/deploy.sh`. The page runs, and the bot waits for its token.
-2. Give it the bot. The token and chat id are in the Apps Script project's settings, under Script
-   properties (`BOT_TOKEN`, `ALLOWED_CHAT_ID`). `song-bot` asks for both, so the token never goes
-   on a command line, refuses a chat id that isn't a number, and keeps the cover bot's part of
-   bot.json:
-
-   ```sh
-   ssh -t homeserver 'python ~/xrnins/xrnins.py song-bot --config ~/.config/xrnins/bot.json'
-   ssh homeserver 'SVDIR=$PREFIX/var/service sv restart xrnins'
-   ssh homeserver 'python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json'
-   ```
-
-   The bot answers only that chat. `check` names the bot and its chat, and says Telegram still
-   sends its messages to the Apps Script. Nothing has moved yet.
-3. Download the sheet as .xlsx (File, Download, Microsoft Excel) and import it:
+1. Install it: `server/deploy.sh`. The page runs.
+2. Download the sheet as .xlsx (File, Download, Microsoft Excel) and import it:
 
    ```sh
    scp ~/Downloads/<the export>.xlsx homeserver:~/xrnins/import.xlsx
    ssh homeserver 'python ~/xrnins/xrnins.py import ~/xrnins/import.xlsx --data ~/xrnins/data && rm ~/xrnins/import.xlsx'
    ```
 
-   It says how many songs and OnHold entries it read, and how many have a genre the bot doesn't
-   know or no day; those are kept, and the Songs tab shows them.
-4. Switch: `ssh homeserver 'python ~/xrnins/xrnins.py webhook-off --config ~/.config/xrnins/bot.json'`.
-   Telegram stops posting to the script and the bot here takes the messages, those waiting
-   included, within a minute. It also sets the bot's command list.
-5. In the Apps Script editor, delete the trigger that refreshes the Dashboard every 10 minutes, and
-   don't run `setupBot` or `forceSetWebhook` again: either would point Telegram back at the script.
-6. Retire the script's web app: in the editor, Deploy, Manage deployments, pick each active
-   deployment, Archive. Its address then answers nothing, so the URL in `code.gs` is dead.
-
-Add songs only through the bot between steps 3 and 4 if you're willing to import again; the import
-won't run over songs that are already there without `--replace`. A replace keeps each song's video
-with the song (the same title and artists), whichever row of the sheet it's on now, and takes the
-videos of songs no longer in the file out of the playlist.
+   It says how many songs and OnHold entries it read, and how many have an unknown genre or no day;
+   those are kept, and the Songs tab shows them. The import won't run over songs that are already
+   there without `--replace`. A replace keeps each song's video with the song (the same title and
+   artists), whichever row of the sheet it's on now, and takes the videos of songs no longer in the
+   file out of the playlist.
+3. Retire the script. In its editor, delete the trigger that refreshes the Dashboard every 10 minutes,
+   then Deploy, Manage deployments, pick each active deployment, Archive: its address answers
+   nothing, so the URL in `code.gs` is dead. Take its bot away with BotFather's `/deletebot`.
 
 ### The cover bot
 
@@ -391,7 +320,7 @@ videos of songs no longer in the file out of the playlist.
    skipped, and the first few skipped are named.
 3. Give it the bot. The token and chat are in the cover script's Project Settings, under Script
    properties (`BOT_TOKEN`, `ALLOWED_CHAT_ID`). The command asks for both, so the token never goes
-   on a command line, and refuses the song bot's token:
+   on a command line, and refuses a chat id that isn't a number:
 
    ```sh
    ssh -t homeserver 'python ~/xrnins/xrnins.py covers-bot --config ~/.config/xrnins/bot.json'
@@ -399,8 +328,8 @@ videos of songs no longer in the file out of the playlist.
    ```
 
    Started after 2am, it takes that day's cover as sent by the script, and starts with tomorrow's.
-4. Switch: `ssh homeserver 'python ~/xrnins/xrnins.py webhook-off --covers --config ~/.config/xrnins/bot.json'`.
-   `check --covers` (add `--data ~/xrnins/data` for the covers) shows where its messages go.
+4. Switch: `ssh homeserver 'python ~/xrnins/xrnins.py webhook-off --config ~/.config/xrnins/bot.json'`.
+   `check` shows where its messages go.
 5. In the cover script's Triggers, delete the daily trigger for `sendDailyStory` before the next
    2am, or both send that night's cover. Don't run `forceSetWebhook` again.
 6. Archive its web app the same way (Deploy, Manage deployments, Archive), so the URL in
@@ -414,9 +343,9 @@ Python 3.11 or newer, plus `bcrypt`.
 python3 server/xrnins.py --port 5239 --data ./data --users <htpasswd file> --config bot.json
 ```
 
-Open `http://127.0.0.1:5239/xrnins/` and sign in as the users file's first user. Without a token
-in bot.json the page runs and the bot doesn't, and the page says "Bot off". Don't give a laptop
-copy a real bot's token while the server's copy runs: Telegram hands each update to one poller,
+Open `http://127.0.0.1:5239/xrnins/` and sign in as the users file's first user. Without a
+bot in bot.json the page runs alone. Don't give a laptop copy the real bot's token while the server's
+copy runs: Telegram hands each update to one poller,
 and both log `twice`.
 
 The page is set in MiSans, the font of every xrn app, served with it (`web/MiSansLatinVF.woff2`).
@@ -429,12 +358,12 @@ node --test test
 node --test test/page.e2e.mjs
 ```
 
-The first (202 tests) drive both bots against a fake Telegram, keep a playlist against a fake
+The first (182 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
-as an earlier run left it; the second (27) check the page's own arithmetic (`web/model.js`: the
+as an earlier run left it; the second (25) check the page's own arithmetic (`web/model.js`: the
 Dashboard's groups and counts, the Songs tab's find and order, the double click, the error labels,
-the bots' banner and the covers' runway, a pasted link, when the page loads again, the song an address
+the bot's banner and the covers' runway, a pasted link, when the page loads again, the song an address
 names, and each song's video mark and link); the third drives the page itself in headless Chromium
 against a made-up server (skipped where there is no Chromium): what's typed in it isn't lost without
 a word. Every song in them is made up; never add real ones, an export of the sheet, or a real
@@ -442,7 +371,7 @@ cover, to this repo. `.gitignore` keeps out `*.xlsx`, `*.csv`, `*.zip` and every
 PNG but the screenshots.
 
 The page's screenshots come from a copy of the server run on the laptop with made-up songs and no
-bot token, in headless Chromium. The bots' come from their real code, run on the laptop with its
+bot token, in headless Chromium. The bot's comes from its real code, run on the laptop with its
 Telegram address pointed at a stand-in on 127.0.0.1 that answers `getUpdates`, `sendMessage`,
 `sendPhoto` and the rest; made-up messages went in, and the replies that came out were laid out as
 a plain transcript and screenshotted in headless Chromium. Nothing reached Telegram.
@@ -451,7 +380,7 @@ a plain transcript and screenshotted in headless Chromium. Nothing reached Teleg
 
 | | |
 |---|---|
-| `server/xrnins.py` | the bots, the store, the YouTube playlist, the importer and the page's server, in one file |
+| `server/xrnins.py` | the store, the cover bot, the YouTube playlist, the importer and the page's server, in one file |
 | `server/test_xrnins.py` | its tests |
 | `server/deploy.sh` | installs or updates it on the home server |
 | `web/` | the page: `index.html`, `app.js` (the DOM), `model.js` (the arithmetic), `style.css`, the icon, and the font with its note (`web/README.md`) |

@@ -15,7 +15,7 @@ export function matches(words, ...texts) {
 
 // The Dashboard: songs grouped under each of their artists, the artist with most songs first, and
 // the summary beside it. Like the sheet, it leaves out songs it can't place: no title, no artist, an
-// odd day or a genre the bot doesn't know. Find keeps the songs whose title or artists hold its words,
+// odd day or a genre it doesn't know. Find keeps the songs whose title or artists hold its words,
 // so an artist's name brings up all of theirs, and the summary counts what's shown.
 export function dashboard(data, { genre = 'ALL', oldest = false, words = '' } = {}) {
   const rows = data.songs
@@ -100,7 +100,7 @@ export function secondClick(last, key, now) {
 }
 
 // The page reloads its songs when it's shown again (the tab or the hub window gets focus), so a song
-// added through the bot shows without a reload: unless a row is open being fixed, which a reload would
+// added on another device shows without a reload: unless a row is open being fixed, which a reload would
 // close with what was typed in it, or a load is under way or was moments ago (focus and visibility
 // often come together).
 export const REFRESH_GAP_MS = 2000;
@@ -126,31 +126,12 @@ export function saveLabel({ status, message }) {
   return message || `Not saved: ${failLabel(status)}`;
 }
 
-// What the banner under the title bar says about the bot, from /api/status, or null when it's running.
-const BOT_WORDS = {
-  webhook: 'Bot: messages still go to the Apps Script (run webhook-off)',
-  off: 'Bot off: no token in bot.json',
-  nochat: 'Bot off: no chat in bot.json',
-  badchat: "Bot off: the chat in bot.json isn't a chat id",
-  otherchat: 'Bot: ignored another chat',
-  twice: 'Bot: two copies running',
-  unreachable: "Bot: can't reach Telegram",
-  refused: 'Bot: Telegram refused it',
-  error: 'Bot error',
-};
-const BOT_SAYS_WHY = ['refused', 'error', 'otherchat'];
-
-export function botLabel(status) {
-  const words = BOT_WORDS[status && status.state];
-  if (!words) return null;
-  return BOT_SAYS_WHY.includes(status.state) && status.error ? `${words}: ${status.error}` : words;
-}
-
-// What the banner says about the Daily Story Bot, from /api/status's covers, or null when it's sending
-// them on time: off, refused, a cover missing or not sent, or the covers running out.
+// What the banner under the title bar says about the Daily Story Bot, from /api/status's covers, or
+// null when it's sending them on time: off, refused, a cover missing or not sent, or the covers
+// running out.
 const COVER_BOT_WORDS = {
   off: 'Covers bot off',
-  webhook: 'Covers bot: messages still go to the Apps Script (run webhook-off --covers)',
+  webhook: 'Covers bot: messages still go to the Apps Script (run webhook-off)',
   nochat: 'Covers bot off: no chat in bot.json',
   badchat: "Covers bot off: the chat in bot.json isn't a chat id",
   otherchat: 'Covers bot: ignored another chat',

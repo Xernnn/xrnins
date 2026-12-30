@@ -87,8 +87,8 @@ report "$(ssh "$HOST" '
     mkdir -p "$T/log"
     cat > "$T/run" <<EOS
 #!$PREFIX/bin/sh
-# xrnins: the song bot, the Daily Story Bot and their page (see ~/xrnins and the home-server README).
-# Login is ~/.config/xrn-sync/users, shared with the sync services; the bot tokens are in bot.json.
+# xrnins: the page of songs and the Daily Story Bot (see ~/xrnins and the home-server README).
+# Login is ~/.config/xrn-sync/users, shared with the sync services; the bot token is in bot.json.
 # sv-guard (the home-server repo) first stops a copy left running by a dead supervisor.
 $HOME/.local/bin/sv-guard '"$PORT"' $HOME/xrnins/xrnins.py || exit 1
 exec python $HOME/xrnins/xrnins.py \\
@@ -133,13 +133,10 @@ report "$(ssh "$HOST" '
 ')"
 ssh "$HOST" 'tailscale funnel status'
 
-if ssh "$HOST" 'test -s ~/.config/xrnins/bot.json'; then
-    ssh "$HOST" 'python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json
-        if grep -q covers ~/.config/xrnins/bot.json; then
-            python ~/xrnins/xrnins.py check --covers --config ~/.config/xrnins/bot.json --data ~/xrnins/data
-        fi' || true
+if ssh "$HOST" 'grep -qs covers ~/.config/xrnins/bot.json'; then
+    ssh "$HOST" 'python ~/xrnins/xrnins.py check --config ~/.config/xrnins/bot.json --data ~/xrnins/data' || true
 else
-    echo "No ~/.config/xrnins/bot.json yet: the page runs, the bot waits for its token (see the README)."
+    echo "No Daily Story Bot in ~/.config/xrnins/bot.json: the page runs, and no cover is sent (see the README)."
 fi
 
 echo
