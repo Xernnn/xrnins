@@ -19,7 +19,8 @@ library only, plus `bcrypt` to read the shared users file, like the sync servers
     POST   /api/songs               {title, artists, genre, day?, fromHold?, video?, check?}: day defaults
                                     to the next; video, a YouTube link, is the song's from the start;
                                     with check, a song that looks like one already there isn't added but
-                                    answered 409 {like: <that song>}
+                                    answered 409 {like: <that song>}. The song, with held: the ids of
+                                    the holds it may be, still there
     PUT    /api/songs/<id>          {title, artists, day, genre}; needs If-Match: "<updated>"
     DELETE /api/songs/<id>          needs If-Match: "<updated>"
     GET    /api/video?link=<link>   a YouTube link's video, its name and channel, and the title and
@@ -2928,7 +2929,8 @@ class Handler(BaseHTTPRequestHandler):
                 artists = canonical_artists(s["artists"], songs)
                 like = check and ((video and song_with_video(store, video["video"])) or find_duplicate(s["title"], artists, songs))
                 song = None if like else store.add_song(s["title"], artists, s["genre"], s["day"], from_hold, video)
-            return self.send_json(song, 201) if song else self.already_there(like)
+                held = [h["id"] for h in holds_like(s["title"], store.holds())]
+            return self.send_json({**song, "held": held}, 201) if song else self.already_there(like)
         except BadInput as e:
             return self.send(400, str(e))
 

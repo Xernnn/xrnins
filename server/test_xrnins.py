@@ -2508,6 +2508,16 @@ class Page(unittest.TestCase):
         # A song on hold isn't "already there" when it's added: that's what a hold is for.
         self.assertEqual(self.call("POST", "/api/songs", {"title": "Rainy Window", "artists": "Ada", "genre": "VPOP", "check": True})[0], 201)
 
+    def test_a_song_added_says_which_holds_it_may_be(self):
+        self.store.add_hold("Rainy Night", "Ada", "")
+        held = [self.store.add_hold(title, "", "")["id"] for title in ("Rainy Window", "rainy window")]
+        one = {"title": "Rainy  Window", "artists": "Ada", "genre": "VPOP"}
+        status, song = self.call("POST", "/api/songs", one)
+        self.assertEqual((status, song["held"]), (201, held))
+        self.assertEqual(self.call("POST", "/api/songs", {**one, "title": "Something Else"})[1]["held"], [])
+        # Added from a hold, that one has gone, and a copy of it is still there to be taken off.
+        self.assertEqual(self.call("POST", "/api/songs", {**one, "fromHold": held[0]})[1]["held"], held[1:])
+
     def test_a_hold_keeps_a_genre_or_none(self):
         status, hold = self.call("POST", "/api/holds", {"title": "Later", "artists": "Someone", "genre": "j-pop", "note": ""})
         self.assertEqual((status, hold["genre"]), (201, "JPOP"))

@@ -58,6 +58,10 @@ same columns, full width, with the top rows frozen while the rest scrolls:
 
 *OnHold. "Add as a song" moves a held song into Songs in one step.*
 
+A song just added is named over the tabs for half a minute ("Added: Day 41 · Kites · Ben") with
+**Undo**, which takes it out again and puts a hold it was made from back in its place. If the same
+song is still on hold it's named beside it, with "Take off hold".
+
 One click on a row only picks it out, so reading down a list doesn't open a form in it. **Find**,
 at the top right (or `/`, or Ctrl+F), narrows whichever tab is shown: the Dashboard's artists and
 its counts, Songs by title or artist, and OnHold by title, artist or note, whatever the accents.
@@ -227,7 +231,7 @@ The API, for completeness (all JSON):
 | `GET /api/data` | every song and OnHold entry, the genres, their colours and the next day, and each song's video once a playlist is set up |
 | `GET /api/status` | whether the Daily Story Bot is reaching Telegram, the last cover sent (`sent`), the one due by now (`due`) and the last there is (`last`), and how the YouTube playlist is doing |
 | `GET /api/video?link=<link>` | a YouTube link's video: `{video, name, channel, title, artists}`, the title and artists read from its name and channel; 404 when YouTube has no such video |
-| `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?, check?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start; with `check: true`, a song that looks like one already there isn't added but answered 409 with that one, `{like: {...}}` |
+| `POST /api/songs` | `{title, artists, genre, day?, fromHold?, video?, check?}`; the day defaults to the next; `video`, a YouTube link, is the song's from the start; with `check: true`, a song that looks like one already there isn't added but answered 409 with that one, `{like: {...}}`. The answer is the song, with `held`, the ids of the holds that look like it |
 | `PUT`, `DELETE /api/songs/<id>` | with `If-Match: "<updated>"` |
 | `POST /api/youtube/<id>` | `{video: "<link>"}` sets a song's video by hand, `{video: ""}` searches again, `{skip: true}` leaves it out |
 | `POST /api/holds` | `{title, artists?, genre?, note?, check?}`: it goes at the end of the list; with `check: true`, 409 with `like`, the song or the hold it looks like |
@@ -362,7 +366,7 @@ node --test test
 node --test test/page.e2e.mjs
 ```
 
-The first (185 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
+The first (186 tests) drive the cover bot against a fake Telegram, keep a playlist against a fake
 YouTube (searches, inserts, moves, removals, the day's quota, sign-in, reading a pasted link), import a made-up sheet, add
 made-up covers, use the page's API over HTTP, and run `deploy.sh` against a made-up phone, fresh and
 as an earlier run left it; the second (25) check the page's own arithmetic (`web/model.js`: the

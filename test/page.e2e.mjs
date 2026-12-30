@@ -56,11 +56,21 @@ const api = createServer(async (req, res) => {
   writes.push([req.method, path, body]);
   if (down) return answer(down);
   const [, table, id, move] = path.split('/');
-  if (move) return answer(200, { holds: db.holds });
+  if (move) {
+    const it = db.holds.find((h) => h.id === Number(id));
+    db.holds = db.holds.filter((h) => h !== it);
+    db.holds.splice(db.holds.findIndex((h) => h.id === body.before), 0, it);
+    return answer(200, { holds: db.holds });
+  }
   const like = body?.check && [...db.songs, ...(table === 'holds' ? db.holds : [])].find((it) => it.title.toLowerCase() === body.title.toLowerCase());
   if (like) return answer(409, { error: 'looks like one already there', like });
-  if (req.method === 'POST') db[table].push({ id: 10 + writes.length, note: '', day: 9, ...body, updated: 1 });
-  else if (req.method === 'DELETE') db[table] = db[table].filter((it) => it.id !== Number(id));
+  if (req.method === 'POST') {
+    const { check, fromHold, ...it } = { id: 10 + writes.length, ...(table === 'songs' ? { day: 9 } : { note: '' }), ...body, updated: 1 };
+    db[table].push(it);
+    db.holds = db.holds.filter((h) => h.id !== fromHold);
+    return answer(201, table === 'songs' ? { ...it, held: db.holds.filter((h) => h.title === it.title).map((h) => h.id) } : it);
+  }
+  if (req.method === 'DELETE') db[table] = db[table].filter((it) => it.id !== Number(id));
   else db[table] = db[table].map((it) => (it.id === Number(id) ? { ...it, ...body, updated: it.updated + 1 } : it));
   return answer(200, {});
 });
@@ -288,6 +298,53 @@ test('a hold already held is asked about, and so is a held song made a song twic
   assert.equal(db.songs.length, 5);
   assert.deepEqual(writes.at(-1)[2], { title: 'Night Bus', artists: 'Ada', genre: 'USUK', fromHold: 2, check: false });
   assert.deepEqual([page.asked, page.errors], [[], []]);
+});
+
+test('a song just added is named with Undo, and the same song on hold can go with it', { skip }, async () => {
+  const add = async (title, artists) => {
+    await type('#add-song [name=title]', title);
+    await type('#add-song [name=artists]', artists);
+    await run(`${q('#add-song [name=genre]')}.value = 'USUK'`);
+    await click('#add-song button.primary');
+    await until(`!${q('#added')}.hidden && ${q('#added')}.textContent.includes(${JSON.stringify(title)})`, 'the song named');
+  };
+  const shown = () => run(`[...${q('#added')}.children].map((it) => it.textContent)`);
+  const press = async (label) => { await run(`[...${q('#added')}.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`); };
+  await click('[data-tab=songs]');
+  await add('Third Rail', 'Ben');
+  assert.deepEqual(await shown(), ['Added: Day 9 · Third Rail · Ben', 'Undo']);
+  await press('Undo');
+  await until(`${q('#added')}.hidden`, 'it gone');
+  assert.deepEqual(db.songs.map((s) => s.title), ['Paper Lanterns', 'Low Tide', 'Glass Garden']);
+
+  await add('Night Bus', 'Ada');
+  assert.deepEqual(await shown(), ['Added: Day 9 · Night Bus · Ada', 'Undo', 'On hold: Night Bus · Ada', 'Take off hold']);
+  await press('Take off hold');
+  await until(`${q('#added')}.children.length === 2`, 'the hold gone');
+  assert.deepEqual(db.holds.map((h) => h.title), ['Tin Robot', 'Snow Day']);
+  await press('Undo');
+  await until(`${q('#added')}.hidden`, 'it gone');
+  assert.deepEqual(db.holds.map((h) => [h.title, h.genre, h.note]), [['Tin Robot', '', ''], ['Night Bus', 'USUK', 'live one'], ['Snow Day', '', '']]);
+  assert.equal(db.songs.length, 3);
+
+  // A hold added as a song goes back on hold, in its place. With the server away for a moment, Undo
+  // is there to be pressed again, and puts it back once.
+  await click('[data-tab=holds]');
+  await click(`#holds button[aria-label='Add "Night Bus" as a song']`);
+  await click('form.promote button.primary');
+  await until(`!${q('#added')}.hidden`, 'the song named');
+  assert.deepEqual([db.holds.length, db.songs.length], [2, 4]);
+  down = 502;
+  await press('Undo');
+  await until('true', 'the answer');
+  await pause(100);
+  assert.deepEqual(page.asked, ['Not saved. Check the connection.']);
+  down = null;
+  await press('Undo');
+  await until(`${q('#added')}.hidden`, 'it gone');
+  assert.deepEqual(db.holds.map((h) => h.title), ['Tin Robot', 'Night Bus', 'Snow Day']);
+  assert.equal(db.songs.length, 3);
+  assert.deepEqual(page.errors, []);
 });
 
 test('with the server away a save says so, and what was typed or moved is as it was', { skip }, async () => {

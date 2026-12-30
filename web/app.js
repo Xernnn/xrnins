@@ -304,6 +304,74 @@ function render() {
   renderArtists();
   renderSongs();
   renderHolds();
+  renderAdded();
+}
+
+// ---- the song just added ----------------------------------------------------------------------------
+
+// Named over the tabs for half a minute, with Undo and, while the same song is still on hold, Take off
+// hold. [held] are the ids of those holds; [gone] the holds that left the list with the song, each
+// { hold, before }: itself and the id of the one it stood before, for Undo to put back.
+let added = null; // { id, held, gone }
+let addedTimer = 0;
+function showAdded(what) {
+  added = what;
+  clearTimeout(addedTimer);
+  if (added) addedTimer = setTimeout(() => showAdded(null), 30_000);
+  renderAdded();
+}
+
+function renderAdded() {
+  const bar = $('#added');
+  const song = added && data.songs.find((s) => s.id === added.id);
+  bar.hidden = !song;
+  if (!song) return;
+  const held = data.holds.filter((h) => added.held.includes(h.id));
+  bar.replaceChildren(
+    el('span', { text: `Added: Day ${song.day} · ${song.title} · ${song.artists}` }),
+    el('button', { type: 'button', class: 'quiet small', text: 'Undo', onclick: () => once(bar, undoAdded) }),
+    ...(held.length ? [
+      el('span', { text: `On hold: ${[held[0].title, held[0].artists].filter(Boolean).join(' · ')}` }),
+      el('button', { type: 'button', class: 'quiet small', text: 'Take off hold', onclick: () => once(bar, takeOffHold) }),
+    ] : []));
+}
+
+const leaving = (id) => {
+  const at = data.holds.findIndex((h) => h.id === id);
+  return { hold: data.holds[at], before: data.holds[at + 1]?.id };
+};
+
+async function takeOffHold() {
+  const mine = added;
+  for (const id of mine.held) {
+    const left = leaving(id);
+    if (!left.hold) continue;
+    if (!(await send(`api/holds/${id}`, { method: 'DELETE', tag: left.hold.updated }, { table: 'holds', id }))) return;
+    mine.gone.push(left);
+  }
+  if (added === mine) showAdded(mine);
+}
+
+// The holds are put back first, so a connection lost halfway leaves the song in both lists, not in
+// neither. One that's back isn't put back again when Undo is pressed again.
+async function undoAdded() {
+  const { id, gone } = added;
+  while (gone.length) {
+    const { hold, before } = gone.at(-1);
+    let back;
+    try {
+      back = await api('api/holds', { method: 'POST', body: { title: hold.title, artists: hold.artists, genre: hold.genre, note: hold.note } });
+    } catch (err) {
+      if (!(err instanceof Stop)) alert(saveLabel(err));
+      return;
+    }
+    gone.pop();
+    for (const other of gone) if (other.before === hold.id) other.before = back.id;
+    // Not back in its place, it's at the end of the list, where a new one goes.
+    if (before) await api(`api/holds/${back.id}/move`, { method: 'POST', body: { before } }).catch(() => {});
+  }
+  const song = data.songs.find((s) => s.id === id);
+  if (song) await send(`api/songs/${id}`, { method: 'DELETE', tag: song.updated }, { table: 'songs', id });
 }
 
 // ---- the Dashboard --------------------------------------------------------------------------------
@@ -540,10 +608,11 @@ async function addSong(check) {
   if (f.day.value !== '') body.day = Number(f.day.value);
   if (addVideo) body.video = addVideo.video;
   const ask = (like) => question(f, like, 'Add anyway', () => once(f, () => addSong(false)), clearAdd);
-  if (await send('api/songs', { method: 'POST', body }, { ask })) {
-    clearAdd();
-    f.title.focus();
-  }
+  const song = await send('api/songs', { method: 'POST', body }, { ask });
+  if (!song) return;
+  clearAdd();
+  showAdded({ id: song.id, held: song.held || [], gone: [] });
+  f.title.focus();
 }
 
 function clearAdd() {
@@ -684,8 +753,12 @@ function promoteForm(h) {
       }
       body.video = f.video.value.trim();
     }
-    const add = (check) => once(f, () => send('api/songs', { method: 'POST', body: { ...body, check } },
-      { table: 'holds', id: h.id, ask: (like) => question(f, like, 'Add anyway', () => add(false)) }));
+    const add = (check) => once(f, async () => {
+      const left = leaving(h.id);
+      const ask = (like) => question(f, like, 'Add anyway', () => add(false));
+      const song = await send('api/songs', { method: 'POST', body: { ...body, check } }, { table: 'holds', id: h.id, ask });
+      if (song) showAdded({ id: song.id, held: song.held || [], gone: [left] });
+    });
     add(true);
   });
   return el('tr', { class: 'editing promoting' }, el('td', { colspan: 6 }, form));
@@ -857,10 +930,12 @@ async function once(form, save) {
 // and what was typed in it, with the record's tag moved on, so Save again puts it on top. Reloading
 // closed the form and threw the typing away. [table] and [id] name the record this is about, whose
 // row closes once it's done; a row open for another stays, with what's typed in it. [ask] is given
-// the song or hold a new one looks like, when the server asks about it and has saved nothing.
+// the song or hold a new one looks like, when the server asks about it and has saved nothing. The
+// server's answer comes back, or false when it didn't do what was asked.
 async function send(path, opts, { table, id, record, ask } = {}) {
+  let answer = false;
   try {
-    await api(path, opts);
+    answer = await api(path, opts) ?? true;
   } catch (err) {
     if (err instanceof Stop) return false;
     if (err.status === 409 && ask && err.doc && err.doc.like) {
@@ -878,7 +953,7 @@ async function send(path, opts, { table, id, record, ask } = {}) {
   }
   if (table && openIn(table) === id) drop();
   await load();
-  return true;
+  return answer;
 }
 
 function change(table, record, body) {
