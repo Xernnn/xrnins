@@ -1867,6 +1867,36 @@ class PlaylistKeeping(PlaylistBase):
         self.keeper.once()
         self.assertEqual(self.yt.count("GET", "search"), 1 + x.YT_TRIES)  # a read is safe to repeat
 
+    def test_an_answer_that_cant_be_read_isnt_a_playlist_with_nothing_in_it(self):
+        # YouTube's 200 with a body that came empty or isn't JSON was read as a page with no videos:
+        # every song past it was taken for one taken out on YouTube, and stayed out for good.
+        blank = []  # the answers to come that can't be read, by the page they are for
+
+        def http(method, url, form=None, body=None, headers=None, timeout=30):
+            if form is not None:
+                return 200, {"access_token": "made-up", "expires_in": 3600}
+            path, _, query = url.removeprefix(x.YT_API + "/").partition("?")
+            params = dict(urllib.parse.parse_qsl(query))
+            if path == "playlistItems" and method == "GET" and params.get("pageToken", "") in blank:
+                blank.remove(params.get("pageToken", ""))
+                return 200, {}
+            return 200, self.yt.request(method, path, params, body)
+        self.keeper.api = x.YouTubeApi("id", "secret", "refresh", http=http)
+        self.keeper.budget = 10 ** 6
+        songs = [self.song(day) for day in range(1, 61)]
+        self.keeper.once()
+        order = self.yt.order()
+        self.assertEqual(len(order), 60)
+        for pages in (["50"], [""] * x.YT_TRIES):  # once, on the second page; and as often as it's tried
+            blank[:] = pages
+            self.keeper.items = None  # as when it reads the playlist again, every six hours
+            self.keeper.once()
+            self.assertEqual([s["day"] for s in songs if self.row(s)["skip"]], [])
+            self.assertEqual(self.yt.order(), order)
+        self.assertEqual(self.keeper.status["state"], "unreachable")
+        self.keeper.once()
+        self.assertEqual((self.keeper.status["state"], self.yt.order()), ("ok", order))
+
     def test_a_video_whose_removal_may_have_gone_through_isnt_taken_for_one_taken_out_on_youtube(self):
         # A renamed song's old video comes out before its new one goes in. YouTube answered that
         # removal with a 5xx, having made it, and the playlist was read again before the removal
