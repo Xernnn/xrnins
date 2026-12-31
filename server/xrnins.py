@@ -95,7 +95,7 @@ from xml.etree import ElementTree
 
 # The program's version: the README says it, `--version` prints it, and every answer's Server header
 # carries it. /health stays "ok", which deploy.sh and the hub's monitor wait for.
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 # ---- the genres and what makes two songs one (as in code.gs) -------------------------------------
 
@@ -1275,6 +1275,11 @@ class YouTubeApi:
                 continue
             break
         if 200 <= status < 300:
+            # Every list YouTube gives says its kind, one with nothing in it too. A body that came
+            # empty or isn't JSON says nothing: taken for a playlist with nothing in it, it left
+            # every song out of the playlist for good.
+            if method == "GET" and not ("kind" in doc or "items" in doc):
+                raise YouTubeError(0, "unreachable", "an answer that can't be read")
             return doc
         err = doc.get("error") if isinstance(doc.get("error"), dict) else {}
         found = err.get("errors") if isinstance(err.get("errors"), list) else []
